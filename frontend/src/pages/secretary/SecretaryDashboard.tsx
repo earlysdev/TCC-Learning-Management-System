@@ -25,6 +25,7 @@ import Button from '../../components/ui/Button';
 import Badge from '../../components/ui/Badge';
 import Input from '../../components/ui/Input';
 import ProfileUpdateCard from '../../components/ui/ProfileUpdateCard';
+import { ActivityLogsPanel } from '../../components/ui/ActivityLogsPanel';
 import {
   AccountCredentialsEmailReceipt,
   buildAccountCreationFeedback,
@@ -387,7 +388,7 @@ export default function SecretaryDashboard() {
       showToast('Strong password copied to clipboard!', 'success');
       setTimeout(() => setCopiedPassword(false), 2500);
     } catch {
-      showToast('Could not copy automatically — please copy from the visible field.', 'warning');
+      showToast('Could not copy automatically, please copy from the visible field.', 'warning');
     }
   };
 
@@ -516,7 +517,7 @@ export default function SecretaryDashboard() {
           description,
         }),
       });
-      const msg = `Added "${code} — ${name}" to ${newSubjYear} (${newSubjSemester}) curriculum!`;
+      const msg = `Added "${code} - ${name}" to ${newSubjYear} (${newSubjSemester}) curriculum!`;
       setNotice(msg);
       showToast(msg, 'success');
       setNewSubjCode('');
@@ -581,7 +582,7 @@ export default function SecretaryDashboard() {
         role: newUserRole,
         roleLabel: roleTitle,
         department: receiptDepartment,
-        departmentLabel: `${receiptDepartment} — ${getDepartmentName(receiptDepartment)}`,
+        departmentLabel: `${receiptDepartment} - ${getDepartmentName(receiptDepartment)}`,
         schoolYear: response?.data?.school_year || CURRENT_SCHOOL_YEAR,
         lrn: newUserRole === 'student' ? lrn.trim() : null,
         grade: newUserRole === 'student' ? yearLevel : assignedTeacherGrade,
@@ -1415,7 +1416,7 @@ export default function SecretaryDashboard() {
                       className="form-select"
                       style={{ height: '44px', margin: 0, width: '100%', boxSizing: 'border-box' }}
                     >
-                      <option value="">All Year Levels (Unrestricted — 1st to 4th Year)</option>
+                      <option value="">All Year Levels (Unrestricted: 1st to 4th Year)</option>
                       {allAvailableYearLevels.map((yr) => (
                         <option key={yr} value={yr}>{yr} Only</option>
                       ))}
@@ -2291,7 +2292,7 @@ export default function SecretaryDashboard() {
               </h2>
               <p style={{ color: 'var(--neutral-300)', fontSize: '0.88rem', margin: 0 }}>
                 Organized by Year Level and Semester with Course Code, Descriptive Title, Lecture/Lab/Total Units (TU), and Prerequisite.{' '}
-                <strong style={{ color: '#fde68a' }}>4th Year 2nd Semester Practicum (Prac 101 — 486 Hours) is excluded.</strong>
+                <strong style={{ color: '#fde68a' }}>4th Year 2nd Semester Practicum (Prac 101 - 486 Hours) is excluded.</strong>
               </p>
             </div>
             <Button
@@ -2565,7 +2566,7 @@ export default function SecretaryDashboard() {
                   {yrLevel === '4th Year' && (
                     <div style={{ marginTop: '0.75rem', fontSize: '0.78rem', color: '#fde68a', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                       <Sparkles size={14} />
-                      <span>4th Year Second Semester Practicum (Prac 101 — 486 Hours) is excluded from online quiz subjects per system curriculum configuration.</span>
+                      <span>4th Year Second Semester Practicum (Prac 101 - 486 Hours) is excluded from online quiz subjects per system curriculum configuration.</span>
                     </div>
                   )}
                 </div>
@@ -3613,56 +3614,14 @@ export default function SecretaryDashboard() {
   };
 
   const renderActivityLogs = () => (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-      <div>
-        <span style={{ fontSize: '0.8rem', color: 'var(--primary-300)', letterSpacing: '1px', textTransform: 'uppercase', fontWeight: 600 }}>
-          AUDIT TRAIL
-        </span>
-        <h1 style={{ fontSize: '2rem', fontWeight: 800, color: 'white', marginTop: '0.25rem' }}>
-          Activity Logs
-        </h1>
-        <p style={{ color: 'var(--neutral-300)' }}>
-          Immutable log of administrative account events, section creations, registrations, and logins.
-        </p>
-      </div>
-
-      <GlassCard style={{ padding: 0, overflow: 'hidden' }}>
-        <div className="table-responsive" style={{ margin: 0 }}>
-          <table style={{ width: '100%', minWidth: '600px', borderCollapse: 'collapse', textAlign: 'left', color: 'white', fontSize: '0.85rem' }}>
-          <thead>
-            <tr style={{ background: 'rgba(255,255,255,0.06)', borderBottom: '1px solid var(--glass-border)' }}>
-              <th style={{ padding: '0.75rem 1rem' }}>Action</th>
-              <th style={{ padding: '0.75rem 1rem' }}>User / Account</th>
-              <th style={{ padding: '0.75rem 1rem' }}>Description</th>
-              <th style={{ padding: '0.75rem 1rem' }}>IP Address</th>
-              <th style={{ padding: '0.75rem 1rem' }}>Timestamp</th>
-            </tr>
-          </thead>
-          <tbody>
-            {activityLogs.length === 0 ? (
-              <tr>
-                <td colSpan={5} style={{ padding: '2rem', textAlign: 'center', color: 'var(--neutral-400)' }}>
-                  No activity log entries recorded yet.
-                </td>
-              </tr>
-            ) : (
-              activityLogs.map(log => (
-                <tr key={log.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
-                  <td style={{ padding: '0.75rem 1rem', fontWeight: 600, color: 'var(--primary-300)' }}>{log.action}</td>
-                  <td style={{ padding: '0.75rem 1rem' }}>{log.user?.name || `User #${log.user_id || 'System'}`}</td>
-                  <td style={{ padding: '0.75rem 1rem', color: 'var(--neutral-300)' }}>{log.description || 'No description'}</td>
-                  <td style={{ padding: '0.75rem 1rem', fontFamily: 'monospace' }}>{log.ip_address || '127.0.0.1'}</td>
-                  <td style={{ padding: '0.75rem 1rem', color: 'var(--neutral-400)' }}>
-                    {new Date(log.created_at).toLocaleString()}
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-        </div>
-      </GlassCard>
-    </div>
+    <ActivityLogsPanel
+      logs={activityLogs}
+      eyebrow="AUDIT TRAIL"
+      title="Activity Logs"
+      subtitle="Clear record of user actions, account updates, quizzes, and class management events."
+      onRefresh={loadActivityLogs}
+      emptyMessage="No user activity log entries recorded yet."
+    />
   );
 
   const renderSettings = () => (
@@ -3713,7 +3672,7 @@ export default function SecretaryDashboard() {
           <div className="profile-info-tile">
             <div className="profile-info-label">Department</div>
             <div className="profile-info-value profile-info-value--gold">
-              {departmentCode} — {departmentName}
+              {departmentCode} - {departmentName}
             </div>
           </div>
           <div className="profile-info-tile">

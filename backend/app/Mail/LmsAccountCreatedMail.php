@@ -42,7 +42,7 @@ class LmsAccountCreatedMail extends Mailable
         $roleTitle = $this->roleLabel();
         $schoolYear = $this->user->school_year ?: config('lms.school_year', '2026-2027');
 
-        return "TCC LMS — Official {$roleTitle} Account Credentials (S.Y. {$schoolYear})";
+        return "TCC LMS - Official {$roleTitle} Account Credentials (S.Y. {$schoolYear})";
     }
 
     public function roleLabel(): string

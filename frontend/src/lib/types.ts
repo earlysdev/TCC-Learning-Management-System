@@ -30,6 +30,9 @@ export interface Quiz {
   has_pdf_data?: boolean;
   question_count: number;
   time_limit_minutes?: number;
+  due_at?: string | null;
+  is_closed?: boolean;
+  deleted_at?: string | null;
   shuffle_questions?: boolean;
   quiz_type?: 'formative' | 'summative';
   is_published?: boolean;
@@ -96,11 +99,16 @@ export interface ReviewQuestion {
   is_correct: boolean;
 }
 
+export type QuestionTypeCounts = Partial<Record<QuestionType, number>>;
+
 export interface StudyReference {
   title: string;
   url: string;
   description?: string;
   source_name?: string;
+  is_pdf_section?: boolean;
+  page?: number;
+  excerpt?: string;
 }
 
 export interface Recommendation {
@@ -147,6 +155,7 @@ export interface ActivityLog {
   id: number;
   user_id?: number | null;
   action: string;
+  title?: string | null;
   description?: string | null;
   ip_address?: string | null;
   user_agent?: string | null;

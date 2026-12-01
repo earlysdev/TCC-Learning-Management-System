@@ -85,7 +85,7 @@ export function createFallbackAccountReceipt(params: {
     mail_status: 'failed',
     mail_warning: 'Server response did not confirm email delivery; share or verify SMTP status manually.',
     recipient: params.recipient,
-    subject: `TCC LMS — Official ${params.roleLabel} Account Credentials (S.Y. ${params.schoolYear})`,
+    subject: `TCC LMS - Official ${params.roleLabel} Account Credentials (S.Y. ${params.schoolYear})`,
     account_name: params.accountName,
     role: params.role,
     role_label: params.roleLabel,
@@ -124,8 +124,8 @@ export function buildAccountCreationFeedback(
   }
   const deliveryNote =
     status === 'simulated'
-      ? 'Saved to local mail log only — share the slip below.'
-      : 'Email delivery failed — share the slip below.';
+      ? 'Saved to local mail log only: share the slip below.'
+      : 'Email delivery failed: share the slip below.';
   return {
     message: `${baseSummary}. ${deliveryNote}`,
     variant: 'warning',
@@ -167,7 +167,7 @@ export const AccountCredentialsEmailReceipt: React.FC<AccountCredentialsEmailRec
   const buildFormattedEmailText = () => {
     const lines = [
       '============================================================',
-      'TAGOLOAN COMMUNITY COLLEGE — OFFICIAL LMS ACCOUNT CREDENTIALS',
+      'TAGOLOAN COMMUNITY COLLEGE - OFFICIAL LMS ACCOUNT CREDENTIALS',
       `Academic Year: S.Y. ${receipt.school_year}`,
       '============================================================',
       `Email Subject : ${receipt.subject}`,

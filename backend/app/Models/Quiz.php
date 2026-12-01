@@ -6,10 +6,13 @@ use App\Models\Concerns\BelongsToDepartment;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Carbon;
 
 class Quiz extends Model
 {
-    use BelongsToDepartment;
+    use BelongsToDepartment, SoftDeletes;
+
     protected $fillable = [
         'teacher_id',
         'title',
@@ -29,6 +32,7 @@ class Quiz extends Model
         'target_student_ids',
         'time_limit_minutes',
         'shuffle_questions',
+        'due_at',
         'department',
     ];
 
@@ -43,7 +47,18 @@ class Quiz extends Model
             'target_student_ids' => 'array',
             'time_limit_minutes' => 'integer',
             'shuffle_questions' => 'boolean',
+            'due_at' => 'datetime',
+            'deleted_at' => 'datetime',
         ];
+    }
+
+    public function isPastDue(?Carbon $referenceTime = null): bool
+    {
+        if ($this->due_at === null) {
+            return false;
+        }
+
+        return ($referenceTime ?? Carbon::now())->greaterThanOrEqualTo($this->due_at);
     }
 
     public function teacher(): BelongsTo

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { lmsFetch } from '../../lmsApi';
 import type { Quiz } from '../../lib/types';
+import { isQuizPastDueClient } from '../../lib/referenceUtils';
 import Button from './Button';
 import Badge from './Badge';
 
@@ -37,25 +38,8 @@ interface QuizDetailsPdfModalProps {
   onClose: () => void;
   onStartQuiz?: (quiz: Quiz) => void;
   inAssessmentWindow?: boolean;
-}
-
-function getStructuredModuleNotes(title: string, subject: string, topic: string): string[] {
-  const combined = `${title} ${topic} ${subject}`.toLowerCase();
-  if (combined.includes('secure data storage') || combined.includes('storage') || combined.includes('encryption')) {
-    return [
-      'Encryption at Rest & in Transit: Sensitive data stored on disks, databases, or cloud volumes must be encrypted at rest (e.g., AES-256) and protected in transit using TLS.',
-      'Principle of Least Privilege (RBAC): Access to data repositories should be restricted so users and services only have permissions necessary for their assigned roles.',
-      'Cryptographic Key Management: Encryption keys must be stored separately from encrypted data using dedicated key management systems (KMS/HSM) and rotated periodically.',
-      'Data Integrity & Checksums: Cryptographic hashes (SHA-256) and message authentication codes verify that stored records have not been altered or corrupted.',
-      'Redundant Backups & Recovery (3-2-1 Rule): Maintain encrypted, off-site, and immutable backups with regular restoration testing to ensure resilience against ransomware or hardware failure.',
-    ];
-  }
-
-  return [
-    `Core Objective: Understand the fundamental principles, terminology, and practical applications of ${topic || title} in ${subject}.`,
-    `Analytical Review: Carefully read each question stem and evaluate all four options before selecting the most accurate statement.`,
-    `Verification & Best Practices: Apply standard ${subject} methodologies, validation checks, and structured problem-solving throughout the assessment.`,
-  ];
+  highlightedPage?: number;
+  highlightedExcerpt?: string;
 }
 
 export default function QuizDetailsPdfModal({
@@ -63,6 +47,8 @@ export default function QuizDetailsPdfModal({
   onClose,
   onStartQuiz,
   inAssessmentWindow = false,
+  highlightedPage,
+  highlightedExcerpt,
 }: QuizDetailsPdfModalProps) {
   const [loadingPdf, setLoadingPdf] = useState(Boolean(quiz.reference_pdf_name));
   const [pdfData, setPdfData] = useState<QuizPdfResponse | null>(null);
@@ -121,7 +107,10 @@ export default function QuizDetailsPdfModal({
     'Choose the best answer for each question. Alt-tabbing, taking screenshots, or opening developer tools is strictly prohibited and monitored.';
   const questionCount = quiz.questions?.length || pdfData?.question_count || quiz.question_count || 0;
   const timeLimit = pdfData?.time_limit_minutes || quiz.time_limit_minutes || 15;
-  const fallbackNotes = getStructuredModuleNotes(quiz.title, quiz.subject, quiz.topic);
+  const isPastDue = !quiz.attempted && isQuizPastDueClient(quiz.due_at, quiz.is_closed);
+  const iframeSrc = pdfBlobUrl
+    ? (highlightedPage && highlightedPage > 0 ? `${pdfBlobUrl}#page=${highlightedPage}` : pdfBlobUrl)
+    : null;
 
   return (
     <div
@@ -419,6 +408,26 @@ export default function QuizDetailsPdfModal({
                 )}
               </div>
 
+              {highlightedExcerpt && (
+                <div
+                  style={{
+                    marginBottom: '0.75rem',
+                    padding: '0.75rem 0.95rem',
+                    borderRadius: '8px',
+                    background: 'rgba(245, 158, 11, 0.12)',
+                    border: '1px solid rgba(245, 158, 11, 0.35)',
+                    color: '#fde68a',
+                    fontSize: '0.84rem',
+                    lineHeight: 1.5,
+                  }}
+                >
+                  <strong style={{ display: 'block', marginBottom: '0.2rem', color: '#fbbf24' }}>
+                    Matched PDF Section{highlightedPage ? ` (Page ${highlightedPage})` : ''}:
+                  </strong>
+                  <span>{highlightedExcerpt}</span>
+                </div>
+              )}
+
               {loadingPdf ? (
                 <div
                   style={{
@@ -433,7 +442,7 @@ export default function QuizDetailsPdfModal({
                 >
                   <Loader2 size={18} className="spin-icon" /> Loading attached PDF reference material...
                 </div>
-              ) : pdfBlobUrl ? (
+              ) : iframeSrc ? (
                 <div
                   style={{
                     width: '100%',
@@ -445,7 +454,7 @@ export default function QuizDetailsPdfModal({
                   }}
                 >
                   <iframe
-                    src={pdfBlobUrl}
+                    src={iframeSrc}
                     title={pdfName}
                     style={{ width: '100%', height: '100%', border: 'none' }}
                   />
@@ -471,7 +480,7 @@ export default function QuizDetailsPdfModal({
                       gap: '0.4rem',
                     }}
                   >
-                    <Sparkles size={14} /> Reference Handout Key Points ({pdfName})
+                    <Sparkles size={14} /> Extracted PDF Text ({pdfName})
                   </div>
                   {pdfText ? (
                     <div
@@ -487,22 +496,9 @@ export default function QuizDetailsPdfModal({
                       {pdfText}
                     </div>
                   ) : (
-                    <ul
-                      style={{
-                        margin: 0,
-                        paddingLeft: '1.25rem',
-                        color: 'var(--neutral-200)',
-                        fontSize: '0.9rem',
-                        lineHeight: 1.65,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '0.45rem',
-                      }}
-                    >
-                      {fallbackNotes.map((note, idx) => (
-                        <li key={idx}>{note}</li>
-                      ))}
-                    </ul>
+                    <p style={{ margin: 0, color: 'var(--neutral-300)', fontSize: '0.88rem', lineHeight: 1.55 }}>
+                      Open or download the attached PDF above to read the instructor handout.
+                    </p>
                   )}
                 </div>
               )}
@@ -527,7 +523,22 @@ export default function QuizDetailsPdfModal({
             {inAssessmentWindow ? 'Back to Assessment Questions' : 'Close'}
           </Button>
           {!inAssessmentWindow && onStartQuiz && (
-            quiz.attempted || quiz.started || quiz.is_locked ? (
+            isPastDue ? (
+              <Button
+                variant="outline"
+                disabled
+                title="This quiz is closed because its assigned due date has passed."
+                style={{
+                  opacity: 0.72,
+                  cursor: 'not-allowed',
+                  background: 'rgba(239, 68, 68, 0.12)',
+                  borderColor: 'rgba(239, 68, 68, 0.35)',
+                  color: '#fca5a5',
+                }}
+              >
+                <Lock size={15} /> Closed (Due Passed)
+              </Button>
+            ) : quiz.attempted || quiz.started || quiz.is_locked ? (
               <>
                 {quiz.attempted && (
                   <Button

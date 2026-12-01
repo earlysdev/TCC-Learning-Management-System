@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Clock3, Layers, Shuffle, UserRoundCheck, UsersRound } from 'lucide-react';
+import { Calendar, Check, Clock3, Layers, Shuffle, UserRoundCheck, UsersRound } from 'lucide-react';
 import type { Quiz, User } from '../../lib/types';
+import { formatDueDateLabel, fromDateTimeLocalValue, toDateTimeLocalValue } from '../../lib/referenceUtils';
 import Modal from '../../components/ui/Modal';
 import Button from '../../components/ui/Button';
 import { useToastContext } from '../../contexts/ToastContext';
@@ -18,6 +19,7 @@ export interface PublishAudience {
   section_ids: Array<string | number>;
   student_ids: number[];
   time_limit_minutes: number;
+  due_at?: string | null;
   shuffle_questions: boolean;
   quiz_type: 'formative' | 'summative';
   allow_review: boolean;
@@ -48,6 +50,7 @@ export default function PublishQuizModal({ quiz, isOpen, students, sections, han
   const [sectionIds, setSectionIds] = useState<Array<string | number>>([]);
   const [studentIds, setStudentIds] = useState<number[]>([]);
   const [timeLimitMinutes, setTimeLimitMinutes] = useState<number>(15);
+  const [dueAtLocal, setDueAtLocal] = useState<string>('');
   const [shuffleQuestions, setShuffleQuestions] = useState<boolean>(false);
   const [quizType, setQuizType] = useState<'formative' | 'summative'>('formative');
   const [allowReview, setAllowReview] = useState<boolean>(true);
@@ -62,6 +65,7 @@ export default function PublishQuizModal({ quiz, isOpen, students, sections, han
       setSectionIds(quiz.target_sections || []);
       setStudentIds(quiz.target_student_ids || []);
       setTimeLimitMinutes(Number(quiz.time_limit_minutes) > 0 ? Number(quiz.time_limit_minutes) : 15);
+      setDueAtLocal(toDateTimeLocalValue(quiz.due_at));
       const qCount = quiz.questions?.length ?? quiz.question_count ?? 0;
       setShuffleQuestions(qCount >= 3 ? Boolean(quiz.shuffle_questions ?? true) : false);
       setQuizType(quiz.quiz_type === 'summative' ? 'summative' : 'formative');
@@ -127,6 +131,7 @@ export default function PublishQuizModal({ quiz, isOpen, students, sections, han
               section_ids: sectionIds,
               student_ids: studentIds,
               time_limit_minutes: Math.max(1, Math.min(300, timeLimitMinutes || 15)),
+              due_at: fromDateTimeLocalValue(dueAtLocal),
               shuffle_questions: canShuffle ? shuffleQuestions : false,
               quiz_type: quizType,
               allow_review: allowReview,
@@ -315,6 +320,43 @@ export default function PublishQuizModal({ quiz, isOpen, students, sections, han
           </div>
         </div>
 
+        {/* Due Date Configuration */}
+        <div style={{ borderTop: '1px solid var(--glass-border)', paddingTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <Calendar size={18} style={{ color: '#fbbf24' }} />
+              <strong style={{ color: 'white', fontSize: '0.95rem' }}>Due Date &amp; Time (Optional)</strong>
+            </div>
+            {dueAtLocal && (
+              <button
+                type="button"
+                onClick={() => setDueAtLocal('')}
+                style={{
+                  background: 'transparent',
+                  border: '1px solid rgba(255,255,255,0.16)',
+                  borderRadius: '6px',
+                  color: 'var(--neutral-300)',
+                  fontSize: '0.74rem',
+                  padding: '0.2rem 0.55rem',
+                  cursor: 'pointer',
+                }}
+              >
+                Clear Due Date
+              </button>
+            )}
+          </div>
+          <input
+            type="datetime-local"
+            value={dueAtLocal}
+            onChange={(event) => setDueAtLocal(event.target.value)}
+            className="form-input"
+            aria-label="Quiz Due Date and Time"
+          />
+          <span style={{ fontSize: '0.78rem', color: 'var(--neutral-400)', lineHeight: 1.4 }}>
+            When the exact due date and time arrives, this quiz closes automatically for students who have not started yet.
+          </span>
+        </div>
+
         {/* Allow Answer Review Checkbox */}
         <div style={{ borderTop: '1px solid var(--glass-border)', paddingTop: '1rem' }}>
           <label
@@ -392,7 +434,7 @@ export default function PublishQuizModal({ quiz, isOpen, students, sections, han
         )}
 
         <div style={{ borderRadius: 'var(--radius-md)', padding: '0.75rem 0.9rem', background: 'rgba(63,81,181,0.14)', color: 'var(--neutral-200)', fontSize: '0.85rem' }}>
-          This quiz will be published to <strong style={{ color: 'white' }}>{audienceSummary}</strong> with a <strong style={{ color: '#fbbf24' }}>{timeLimitMinutes}-minute</strong> time limit{canShuffle ? (shuffleQuestions ? ' and shuffled questions' : ' (fixed question order)') : ''}.
+          This quiz will be published to <strong style={{ color: 'white' }}>{audienceSummary}</strong> with a <strong style={{ color: '#fbbf24' }}>{timeLimitMinutes}-minute</strong> time limit{canShuffle ? (shuffleQuestions ? ' and shuffled questions' : ' (fixed question order)') : ''}{dueAtLocal ? `, closing on ${formatDueDateLabel(fromDateTimeLocalValue(dueAtLocal))}` : ''}.
         </div>
       </div>
     </Modal>

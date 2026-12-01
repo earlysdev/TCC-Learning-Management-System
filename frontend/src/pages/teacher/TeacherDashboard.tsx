@@ -14,10 +14,11 @@ import {
   getDepartmentName,
 } from '../../lib/constants';
 import { readPdfFile, type ParsedPdfPayload } from '../../lib/pdfUtils';
+import { formatDueDateLabel, fromDateTimeLocalValue, isQuizPastDueClient } from '../../lib/referenceUtils';
 import { 
   BookOpen, CheckCircle2, Users, Target, Sparkles, 
   ArrowRight, AlertCircle, Eye, EyeOff, Pencil,
-  ShieldAlert, FileText, Upload, X, Copy, Trash2
+  ShieldAlert, FileText, Upload, X, Copy, Trash2, Calendar, RotateCcw
 } from 'lucide-react';
 import GlassCard from '../../components/ui/GlassCard';
 import StatCard from '../../components/ui/StatCard';
@@ -29,6 +30,7 @@ import Modal from '../../components/ui/Modal';
 import ProfileUpdateCard from '../../components/ui/ProfileUpdateCard';
 import QuizEditorModal, { type QuizEditorValues } from './QuizEditorModal';
 import PublishQuizModal, { type PublishAudience, type SectionOption } from './PublishQuizModal';
+import { GenerateQuizModal, type GenerateQuizConfirmPayload } from './GenerateQuizModal';
 import QuizSubmissionsModal from './QuizSubmissionsModal';
 import TeacherAiInsightsPanel from './TeacherAiInsightsPanel';
 import { useToastContext } from '../../contexts/ToastContext';
@@ -38,6 +40,7 @@ interface TeacherMetrics {
   published: number;
   submissions: number;
   average: number;
+  deleted?: number;
 }
 
 type SectionApiRecord = {
@@ -126,8 +129,10 @@ export default function TeacherDashboard() {
   const initialSection = subpage === 'dashboard' ? 'overview' : (subpage || 'overview');
   const [activeSection, setActiveSection] = useState(initialSection);
   const [quizzes, setQuizzes] = useState<Quiz[]>([]);
+  const [deletedQuizzes, setDeletedQuizzes] = useState<Quiz[]>([]);
+  const [quizListView, setQuizListView] = useState<'active' | 'deleted'>('active');
   const [handledYearLevel, setHandledYearLevel] = useState<string | null>(user?.grade || null);
-  const [metrics, setMetrics] = useState<TeacherMetrics>({ quizzes: 0, published: 0, submissions: 0, average: 0 });
+  const [metrics, setMetrics] = useState<TeacherMetrics>({ quizzes: 0, published: 0, submissions: 0, average: 0, deleted: 0 });
   const [students, setStudents] = useState<User[]>([]);
   const [sections, setSections] = useState<SectionOption[]>([]);
   const [editingQuiz, setEditingQuiz] = useState<Quiz | null>(null);
@@ -146,6 +151,7 @@ export default function TeacherDashboard() {
   const topicManuallyEditedRef = useRef(false);
   const [count, setCount] = useState(5);
   const [timeLimitMinutes, setTimeLimitMinutes] = useState(15);
+  const [dueAtLocal, setDueAtLocal] = useState('');
   const [quizType, setQuizType] = useState<'formative' | 'summative'>('formative');
   const [allowReview, setAllowReview] = useState(true);
   const [subjects, setSubjects] = useState<Subject[]>([]);
@@ -153,10 +159,16 @@ export default function TeacherDashboard() {
   const [uploadedPdf, setUploadedPdf] = useState<ParsedPdfPayload | null>(null);
   const [generateWithAi, setGenerateWithAi] = useState(false);
   const [aiDifficulty, setAiDifficulty] = useState<'easy' | 'medium' | 'challenging'>('medium');
+  const [generateModalOpen, setGenerateModalOpen] = useState(false);
+  const [generateModalSubmitting, setGenerateModalSubmitting] = useState(false);
+  const [generateModalError, setGenerateModalError] = useState<string | null>(null);
   const createPdfInputRef = useRef<HTMLInputElement>(null);
   const [duplicatingQuizId, setDuplicatingQuizId] = useState<number | null>(null);
+  const [restoringQuizId, setRestoringQuizId] = useState<number | null>(null);
   const [quizToDelete, setQuizToDelete] = useState<Quiz | null>(null);
   const [deletingQuiz, setDeletingQuiz] = useState(false);
+  const [quizToForceDelete, setQuizToForceDelete] = useState<Quiz | null>(null);
+  const [forceDeletingQuiz, setForceDeletingQuiz] = useState(false);
 
   const handleCourseChange = (nextCourse: string) => {
     setSubject(nextCourse);
@@ -175,9 +187,10 @@ export default function TeacherDashboard() {
     try {
       setLoading(true);
       setError(null);
-      const data = await lmsFetch<{ handled_year_level?: string | null; metrics: TeacherMetrics; quizzes: Quiz[] }>('/teacher/dashboard');
-      setMetrics(data.metrics || { quizzes: 0, published: 0, submissions: 0, average: 0 });
+      const data = await lmsFetch<{ handled_year_level?: string | null; metrics: TeacherMetrics; quizzes: Quiz[]; deleted_quizzes?: Quiz[] }>('/teacher/dashboard');
+      setMetrics(data.metrics || { quizzes: 0, published: 0, submissions: 0, average: 0, deleted: 0 });
       setQuizzes(data.quizzes || []);
+      setDeletedQuizzes(data.deleted_quizzes || []);
       if (data.handled_year_level !== undefined) {
         setHandledYearLevel(data.handled_year_level);
       }
@@ -277,10 +290,6 @@ export default function TeacherDashboard() {
       setUploadedPdf(parsed);
       setGenerateWithAi(true);
       showToast(`PDF "${parsed.name}" uploaded and ready.`, 'success');
-      if (!topic.trim()) {
-        const cleanFileName = parsed.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim();
-        if (cleanFileName) setTopic(cleanFileName);
-      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to read PDF file.';
       setError(msg);
@@ -293,17 +302,24 @@ export default function TeacherDashboard() {
   const handleCreateManualQuiz = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busy) return;
-    setBusy(true);
     setError(null);
     setNotice(null);
+
+    if (generateWithAi) {
+      setGenerateModalError(null);
+      setGenerateModalOpen(true);
+      return;
+    }
+
+    setBusy(true);
     try {
       const fallbackSubject = resolveDefaultSubjectForYear(handledYearLevel);
       const finalSubject = (subject && subject.trim()) || (subjects[0]?.name) || fallbackSubject;
       const derivedSubjectName = extractSubjectName(finalSubject);
-      const fallbackPdfTopic = uploadedPdf ? uploadedPdf.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim() : '';
-      const cleanTopic = topic.trim() || derivedSubjectName || fallbackPdfTopic || 'Course Unit';
+      const cleanTopic = topic.trim() || derivedSubjectName || 'Course Unit';
       const cleanTitle = quizTitle.trim();
       const questionCount = Math.max(1, Math.min(50, Number(count) || 1));
+      const dueAtIso = fromDateTimeLocalValue(dueAtLocal);
       const data = await lmsFetch<{ quiz: Quiz }>('/teacher/quizzes', {
         method: 'POST',
         body: JSON.stringify({
@@ -312,9 +328,10 @@ export default function TeacherDashboard() {
           topic: cleanTopic,
           count: questionCount,
           time_limit_minutes: Math.max(1, Math.min(300, Number(timeLimitMinutes) || 15)),
+          due_at: dueAtIso,
           quiz_type: quizType,
           allow_review: allowReview,
-          generate_with_ai: generateWithAi,
+          generate_with_ai: false,
           difficulty: aiDifficulty,
           pdf_name: uploadedPdf?.name || null,
           pdf_text: uploadedPdf?.text || null,
@@ -324,12 +341,8 @@ export default function TeacherDashboard() {
         }),
       });
       const sourceNote = uploadedPdf
-        ? generateWithAi
-          ? `with ${questionCount} AI-generated questions from PDF "${uploadedPdf.name}"`
-          : `with PDF handout "${uploadedPdf.name}" and ${questionCount} question ${questionCount === 1 ? 'slot' : 'slots'}`
-        : generateWithAi
-          ? `with ${questionCount} AI-generated questions based on topic "${cleanTopic}"`
-          : `with ${questionCount} question ${questionCount === 1 ? 'slot' : 'slots'}`;
+        ? `with PDF handout "${uploadedPdf.name}" and ${questionCount} question ${questionCount === 1 ? 'slot' : 'slots'}`
+        : `with ${questionCount} question ${questionCount === 1 ? 'slot' : 'slots'}`;
       const msg = `Quiz "${data.quiz.title}" created ${sourceNote}.`;
       setNotice(msg);
       showToast(`"${data.quiz.title}" created.`, 'success');
@@ -337,9 +350,11 @@ export default function TeacherDashboard() {
       topicManuallyEditedRef.current = false;
       setTopic(extractSubjectName(finalSubject));
       setUploadedPdf(null);
+      setDueAtLocal('');
       setGenerateWithAi(false);
       setQuizzes((current) => [data.quiz, ...current.filter((quiz) => quiz.id !== data.quiz.id)]);
       setEditingQuiz(data.quiz);
+      setQuizListView('active');
       void loadDashboard();
       setActiveSection('quizzes');
     } catch (err: unknown) {
@@ -348,6 +363,71 @@ export default function TeacherDashboard() {
       showToast(msg, 'error');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleGenerateQuizModalConfirm = async (payload: GenerateQuizConfirmPayload) => {
+    if (generateModalSubmitting) return;
+    setGenerateModalSubmitting(true);
+    setGenerateModalError(null);
+    setError(null);
+    setNotice(null);
+
+    try {
+      const fallbackSubject = resolveDefaultSubjectForYear(handledYearLevel);
+      const finalSubject = (subject && subject.trim()) || (subjects[0]?.name) || fallbackSubject;
+      const derivedSubjectName = extractSubjectName(finalSubject);
+      const cleanTopic = topic.trim() || derivedSubjectName || 'Course Unit';
+      const cleanTitle = quizTitle.trim();
+      const activePdf = payload.pdfPayload ?? uploadedPdf;
+      const dueAtIso = fromDateTimeLocalValue(dueAtLocal);
+
+      const data = await lmsFetch<{ quiz: Quiz; generation_source?: string }>('/teacher/quizzes/generate', {
+        method: 'POST',
+        body: JSON.stringify({
+          preview_only: false,
+          title: cleanTitle,
+          subject: finalSubject,
+          topic: cleanTopic,
+          count: payload.totalQuestions,
+          type_counts: payload.typeCounts,
+          difficulty: payload.difficulty,
+          time_limit_minutes: Math.max(1, Math.min(300, Number(timeLimitMinutes) || 15)),
+          due_at: dueAtIso,
+          quiz_type: quizType,
+          allow_review: allowReview,
+          pdf_name: activePdf?.name || null,
+          pdf_text: activePdf?.text || null,
+          pdf_base64: activePdf?.base64 || null,
+          target_type: selectedTargetSection ? 'section' : 'all',
+          target_sections: selectedTargetSection ? [selectedTargetSection] : null,
+        }),
+      });
+
+      const sourceNote = activePdf
+        ? `with ${payload.totalQuestions} questions directly from PDF "${activePdf.name}"`
+        : `with ${payload.totalQuestions} questions for "${cleanTopic}"`;
+      const msg = `Quiz "${data.quiz.title}" created ${sourceNote}.`;
+      setNotice(msg);
+      showToast(`"${data.quiz.title}" created.`, 'success');
+      setGenerateModalOpen(false);
+      setQuizTitle('');
+      topicManuallyEditedRef.current = false;
+      setTopic(extractSubjectName(finalSubject));
+      setUploadedPdf(null);
+      setDueAtLocal('');
+      setGenerateWithAi(false);
+      setQuizzes((current) => [data.quiz, ...current.filter((quiz) => quiz.id !== data.quiz.id)]);
+      setEditingQuiz(data.quiz);
+      setQuizListView('active');
+      void loadDashboard();
+      setActiveSection('quizzes');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not generate quiz questions.';
+      setGenerateModalError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setGenerateModalSubmitting(false);
     }
   };
 
@@ -383,16 +463,21 @@ export default function TeacherDashboard() {
       await lmsFetch(`/teacher/quizzes/${quizToDelete.id}`, {
         method: 'DELETE',
       });
-      const deletedTitle = quizToDelete.title;
-      const deletedId = quizToDelete.id;
+      const deletedQuiz = quizToDelete;
+      const deletedTitle = deletedQuiz.title;
+      const deletedId = deletedQuiz.id;
       try {
         localStorage.removeItem(`tcc_quiz_draft_${deletedId}`);
       } catch {
         // Ignore storage errors
       }
       setQuizzes((current) => current.filter((item) => item.id !== deletedId));
+      setDeletedQuizzes((current) => [
+        { ...deletedQuiz, is_published: false, deleted_at: new Date().toISOString() },
+        ...current.filter((item) => item.id !== deletedId),
+      ]);
       setQuizToDelete(null);
-      const msg = `"${deletedTitle}" has been deleted.`;
+      const msg = `"${deletedTitle}" moved to Deleted Quizzes. You can retrieve it anytime.`;
       setNotice(msg);
       showToast(msg, 'info');
       void loadDashboard();
@@ -402,6 +487,55 @@ export default function TeacherDashboard() {
       showToast(msg, 'error');
     } finally {
       setDeletingQuiz(false);
+    }
+  };
+
+  const handleRestoreQuiz = async (quiz: Quiz) => {
+    if (restoringQuizId !== null || busy) return;
+    setRestoringQuizId(quiz.id);
+    setError(null);
+    try {
+      const data = await lmsFetch<{ quiz: Quiz; message?: string }>(`/teacher/quizzes/${quiz.id}/restore`, {
+        method: 'POST',
+      });
+      const restored = extractQuiz(data);
+      setDeletedQuizzes((current) => current.filter((item) => item.id !== quiz.id));
+      setQuizzes((current) => [restored, ...current.filter((item) => item.id !== restored.id)]);
+      const msg = `"${restored.title}" has been retrieved from Deleted Quizzes.`;
+      setNotice(msg);
+      showToast(msg, 'success');
+      void loadDashboard();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not restore quiz';
+      setError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setRestoringQuizId(null);
+    }
+  };
+
+  const handleConfirmForceDeleteQuiz = async () => {
+    if (!quizToForceDelete || forceDeletingQuiz) return;
+    setForceDeletingQuiz(true);
+    setError(null);
+    try {
+      await lmsFetch(`/teacher/quizzes/${quizToForceDelete.id}/force`, {
+        method: 'DELETE',
+      });
+      const deletedTitle = quizToForceDelete.title;
+      const deletedId = quizToForceDelete.id;
+      setDeletedQuizzes((current) => current.filter((item) => item.id !== deletedId));
+      setQuizToForceDelete(null);
+      const msg = `"${deletedTitle}" permanently deleted.`;
+      setNotice(msg);
+      showToast(msg, 'info');
+      void loadDashboard();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not permanently delete quiz';
+      setError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setForceDeletingQuiz(false);
     }
   };
 
@@ -451,6 +585,7 @@ export default function TeacherDashboard() {
           quiz_type: draft.quiz_type || 'formative',
           allow_review: draft.allow_review,
           time_limit_minutes: draft.time_limit_minutes,
+          due_at: draft.due_at ?? null,
           shuffle_questions: draft.questions.length >= 3 ? Boolean(draft.shuffle_questions) : false,
           questions: draft.questions,
         }),
@@ -494,6 +629,7 @@ export default function TeacherDashboard() {
           target_student_ids: audience.student_ids,
           student_ids: audience.student_ids,
           time_limit_minutes: audience.time_limit_minutes,
+          due_at: audience.due_at ?? null,
           shuffle_questions: audience.shuffle_questions,
         }),
       });
@@ -869,6 +1005,40 @@ export default function TeacherDashboard() {
                   })),
                 ]}
               />
+
+              <div className="form-group" style={{ margin: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.4rem' }}>
+                  <label className="form-label" htmlFor="create-quiz-due-at" style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                    <Calendar size={13} style={{ color: '#fbbf24' }} /> Due Date &amp; Time (Optional)
+                  </label>
+                  {dueAtLocal && (
+                    <button
+                      type="button"
+                      onClick={() => setDueAtLocal('')}
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        color: 'rgba(255,255,255,0.65)',
+                        fontSize: '0.74rem',
+                        cursor: 'pointer',
+                        padding: 0,
+                      }}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <input
+                  id="create-quiz-due-at"
+                  type="datetime-local"
+                  value={dueAtLocal}
+                  onChange={(e) => setDueAtLocal(e.target.value)}
+                  className="form-input"
+                />
+                <span style={{ fontSize: '0.73rem', color: 'rgba(255, 255, 255, 0.5)', marginTop: '0.25rem' }}>
+                  Auto-closes for students when deadline arrives
+                </span>
+              </div>
             </div>
           </div>
 
@@ -990,10 +1160,10 @@ export default function TeacherDashboard() {
                   />
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontWeight: 600, color: '#f8fafc', fontSize: '0.88rem', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                      <span>AI Question Generation</span>
+                      <span>Generate Questions (Mixed Types)</span>
                     </div>
                     <div style={{ fontSize: '0.76rem', color: 'rgba(255, 255, 255, 0.55)', marginTop: '0.1rem' }}>
-                      {uploadedPdf ? 'Draft questions from uploaded PDF' : 'Draft questions from Topic / Unit'}
+                      {uploadedPdf ? 'Select question types & counts from PDF content' : 'Select question types & counts for this topic'}
                     </div>
                   </div>
                 </label>
@@ -1045,20 +1215,125 @@ export default function TeacherDashboard() {
         </form>
       </GlassCard>
 
-      {/* Created Quizzes List */}
+      {/* Created & Deleted Quizzes List */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', position: 'relative', zIndex: 1 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
           <h2 style={{ fontSize: '1.15rem', fontWeight: 700, color: '#f8fafc', margin: 0 }}>
-            Created Quizzes ({quizzes.length})
+            {quizListView === 'active'
+              ? `Created Quizzes (${quizzes.length})`
+              : `Deleted Quizzes (${deletedQuizzes.length})`}
           </h2>
+
+          <div
+            style={{
+              display: 'inline-flex',
+              padding: '3px',
+              borderRadius: '8px',
+              background: 'rgba(255, 255, 255, 0.04)',
+              border: '1px solid rgba(255, 255, 255, 0.09)',
+              gap: '4px',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setQuizListView('active')}
+              style={{
+                padding: '0.35rem 0.8rem',
+                borderRadius: '6px',
+                border: 'none',
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                cursor: 'pointer',
+                background: quizListView === 'active' ? 'rgba(245, 158, 11, 0.2)' : 'transparent',
+                color: quizListView === 'active' ? '#fbbf24' : 'rgba(255, 255, 255, 0.65)',
+              }}
+            >
+              Active ({quizzes.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setQuizListView('deleted')}
+              style={{
+                padding: '0.35rem 0.8rem',
+                borderRadius: '6px',
+                border: 'none',
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.35rem',
+                background: quizListView === 'deleted' ? 'rgba(239, 83, 80, 0.22)' : 'transparent',
+                color: quizListView === 'deleted' ? '#fca5a5' : 'rgba(255, 255, 255, 0.65)',
+              }}
+            >
+              <Trash2 size={13} />
+              Deleted Quizzes ({deletedQuizzes.length})
+            </button>
+          </div>
         </div>
 
-        {quizzes.length === 0 ? (
+        {quizListView === 'deleted' ? (
+          deletedQuizzes.length === 0 ? (
+            <GlassCard style={{ textAlign: 'center', padding: '2.25rem', color: 'rgba(255,255,255,0.55)', fontSize: '0.9rem' }}>
+              No deleted quizzes yet. Removed quizzes are stored here so you can retrieve them whenever needed.
+            </GlassCard>
+          ) : (
+            deletedQuizzes.map((quiz) => (
+              <GlassCard key={quiz.id} style={{ border: '1px solid rgba(239, 83, 80, 0.24)', padding: '1.25rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem' }}>
+                  <div style={{ minWidth: 0, flex: '1 1 280px' }}>
+                    <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', marginBottom: '0.4rem', flexWrap: 'wrap' }}>
+                      <Badge variant="primary">{formatCourseLabel(quiz.subject)}</Badge>
+                      <Badge variant="error">Deleted</Badge>
+                      {quiz.deleted_at && (
+                        <span style={{ fontSize: '0.75rem', color: 'rgba(255, 255, 255, 0.6)' }}>
+                          Removed {formatDueDateLabel(quiz.deleted_at)}
+                        </span>
+                      )}
+                    </div>
+                    <h3 style={{ fontSize: '1.1rem', fontWeight: 700, color: '#f8fafc', margin: '0 0 0.25rem' }}>
+                      {quiz.title}
+                    </h3>
+                    <p style={{ color: 'rgba(255, 255, 255, 0.6)', fontSize: '0.83rem', margin: 0 }}>
+                      {quiz.topic ? `${quiz.topic} • ` : ''}
+                      {quiz.question_count} {quiz.question_count === 1 ? 'Question' : 'Questions'} • {quiz.time_limit_minutes || 15} mins
+                      {' • '}{quiz.attempts_count || 0} {quiz.attempts_count === 1 ? 'Submission' : 'Submissions'} preserved
+                    </p>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <Button
+                      variant="accent"
+                      size="sm"
+                      disabled={restoringQuizId === quiz.id}
+                      isLoading={restoringQuizId === quiz.id}
+                      onClick={() => handleRestoreQuiz(quiz)}
+                      style={{ boxShadow: 'none' }}
+                    >
+                      <RotateCcw size={14} /> Retrieve Quiz
+                    </Button>
+                    <Button
+                      variant="error"
+                      size="sm"
+                      disabled={restoringQuizId === quiz.id || forceDeletingQuiz}
+                      onClick={() => setQuizToForceDelete(quiz)}
+                    >
+                      <Trash2 size={14} /> Delete Forever
+                    </Button>
+                  </div>
+                </div>
+              </GlassCard>
+            ))
+          )
+        ) : quizzes.length === 0 ? (
           <GlassCard style={{ textAlign: 'center', padding: '2.25rem', color: 'rgba(255,255,255,0.55)', fontSize: '0.9rem' }}>
             No quizzes created yet. Use the form above to create your first assessment.
           </GlassCard>
         ) : (
-          quizzes.map((quiz) => (
+          quizzes.map((quiz) => {
+            const isPastDue = isQuizPastDueClient(quiz.due_at, quiz.is_closed);
+            return (
             <GlassCard key={quiz.id} style={{ border: '1px solid rgba(255, 255, 255, 0.08)', padding: '1.25rem' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem' }}>
                 <div style={{ minWidth: 0, flex: '1 1 280px' }}>
@@ -1067,6 +1342,11 @@ export default function TeacherDashboard() {
                     <Badge variant={quiz.is_published ? 'success' : 'warning'}>
                       {quiz.is_published ? 'Published' : 'Draft'}
                     </Badge>
+                    {quiz.due_at && (
+                      <Badge variant={isPastDue ? 'error' : 'warning'}>
+                        {isPastDue ? 'Closed' : 'Due'}: {formatDueDateLabel(quiz.due_at)}
+                      </Badge>
+                    )}
                     <span style={{ fontSize: '0.76rem', color: 'rgba(255, 255, 255, 0.6)', background: 'rgba(255, 255, 255, 0.04)', border: '1px solid rgba(255, 255, 255, 0.08)', padding: '0.15rem 0.55rem', borderRadius: '999px' }}>
                       {quiz.quiz_type === 'summative' ? 'Summative' : 'Formative'}
                     </span>
@@ -1217,7 +1497,8 @@ export default function TeacherDashboard() {
                 </details>
               )}
             </GlassCard>
-          ))
+            );
+          })
         )}
       </div>
     </div>
@@ -1525,10 +1806,28 @@ export default function TeacherDashboard() {
         onClose={() => setSubmissionsQuiz(null)}
       />
 
+      <GenerateQuizModal
+        isOpen={generateModalOpen}
+        onClose={() => {
+          if (!generateModalSubmitting) setGenerateModalOpen(false);
+        }}
+        mode="create"
+        subject={subject}
+        topic={topic}
+        pdfName={uploadedPdf?.name || null}
+        pdfText={uploadedPdf?.text || null}
+        hasPdfData={Boolean(uploadedPdf?.base64)}
+        initialDifficulty={aiDifficulty}
+        initialCounts={{ multiple_choice: Math.max(1, Number(count) || 3), identification: 2, true_false: 0 }}
+        isSubmitting={generateModalSubmitting}
+        errorMessage={generateModalError}
+        onConfirm={handleGenerateQuizModalConfirm}
+      />
+
       <Modal
         isOpen={Boolean(quizToDelete)}
         onClose={() => !deletingQuiz && setQuizToDelete(null)}
-        title="Delete Quiz"
+        title="Move Quiz to Deleted Quizzes"
         maxWidth="480px"
         footer={
           <>
@@ -1547,15 +1846,47 @@ export default function TeacherDashboard() {
               isLoading={deletingQuiz}
               disabled={deletingQuiz}
             >
-              Delete Quiz
+              Move to Deleted
             </Button>
           </>
         }
       >
         <p style={{ margin: 0, color: 'rgba(255, 255, 255, 0.85)', fontSize: '0.92rem', lineHeight: 1.55 }}>
-          Are you sure you want to permanently delete{' '}
-          <strong style={{ color: '#f8fafc' }}>{quizToDelete?.title}</strong> (
-          {formatCourseLabel(quizToDelete?.subject)})? This action will remove the quiz and any associated student attempts.
+          Move <strong style={{ color: '#f8fafc' }}>{quizToDelete?.title}</strong> (
+          {formatCourseLabel(quizToDelete?.subject)}) to Deleted Quizzes? Existing student attempts will be preserved, and you can retrieve this quiz anytime.
+        </p>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(quizToForceDelete)}
+        onClose={() => !forceDeletingQuiz && setQuizToForceDelete(null)}
+        title="Permanently Delete Quiz"
+        maxWidth="480px"
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setQuizToForceDelete(null)}
+              disabled={forceDeletingQuiz}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="error"
+              onClick={handleConfirmForceDeleteQuiz}
+              isLoading={forceDeletingQuiz}
+              disabled={forceDeletingQuiz}
+            >
+              Delete Permanently
+            </Button>
+          </>
+        }
+      >
+        <p style={{ margin: 0, color: 'rgba(255, 255, 255, 0.85)', fontSize: '0.92rem', lineHeight: 1.55 }}>
+          Permanently remove <strong style={{ color: '#f8fafc' }}>{quizToForceDelete?.title}</strong> (
+          {formatCourseLabel(quizToForceDelete?.subject)}) and its recorded submissions? This cannot be undone.
         </p>
       </Modal>
     </DashboardLayout>

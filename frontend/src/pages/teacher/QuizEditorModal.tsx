@@ -12,15 +12,18 @@ import {
   Sparkles,
   Upload,
   X,
+  Calendar,
 } from 'lucide-react';
 import type { Question, QuestionType, Quiz, Subject } from '../../lib/types';
 import { buildSubjectOptionsForYear, extractSubjectName, formatCourseLabel } from '../../lib/constants';
 import { readPdfFile } from '../../lib/pdfUtils';
+import { fromDateTimeLocalValue, toDateTimeLocalValue } from '../../lib/referenceUtils';
 import { lmsFetch } from '../../lmsApi';
 import Modal from '../../components/ui/Modal';
 import Button from '../../components/ui/Button';
 import Select from '../../components/ui/Select';
 import { useToastContext } from '../../contexts/ToastContext';
+import { GenerateQuizModal, type GenerateQuizConfirmPayload } from './GenerateQuizModal';
 
 export interface QuizEditorQuestion extends Required<Pick<Question, 'prompt' | 'options' | 'correct_index'>> {
   type: QuestionType;
@@ -42,6 +45,7 @@ export interface QuizEditorValues {
   quiz_type: 'formative' | 'summative';
   allow_review: boolean;
   time_limit_minutes: number;
+  due_at?: string | null;
   shuffle_questions: boolean;
   questions: QuizEditorQuestion[];
 }
@@ -177,6 +181,7 @@ function toEditorValues(quiz: Quiz): QuizEditorValues {
     quiz_type: quiz.quiz_type === 'summative' ? 'summative' : 'formative',
     allow_review: Boolean(quiz.allow_review),
     time_limit_minutes: Number(quiz.time_limit_minutes) > 0 ? Number(quiz.time_limit_minutes) : 15,
+    due_at: quiz.due_at || null,
     shuffle_questions: qList.length >= 3 ? Boolean(quiz.shuffle_questions ?? true) : false,
     questions: qList.map(normalizeQuestionForEditor),
   };
@@ -239,7 +244,8 @@ export default function QuizEditorModal({
   const [validationError, setValidationError] = useState<string | null>(null);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
   const [aiGenerating, setAiGenerating] = useState(false);
-  const [aiDifficulty, setAiDifficulty] = useState<'easy' | 'medium' | 'challenging'>('medium');
+  const [generateModalOpen, setGenerateModalOpen] = useState(false);
+  const [generateModalError, setGenerateModalError] = useState<string | null>(null);
   const [newQuestionType, setNewQuestionType] = useState<QuestionType>('multiple_choice');
   const [confirmRemoveIdx, setConfirmRemoveIdx] = useState<number | null>(null);
   const topAnchorRef = useRef<HTMLDivElement>(null);
@@ -622,15 +628,11 @@ export default function QuizEditorModal({
       const parsed = await readPdfFile(file);
       setDraft((current) => {
         if (!current) return current;
-        const nextInstructions = current.instructions.trim()
-          ? current.instructions
-          : `Refer to the attached PDF handout (${parsed.name}) and choose the best answer for each question. Alt-tabbing, taking screenshots, or opening developer tools is strictly prohibited and monitored.`;
         return {
           ...current,
           reference_pdf_name: parsed.name,
           reference_pdf_text: parsed.text,
           pdf_base64: parsed.base64,
-          instructions: nextInstructions,
         };
       });
       setAiNotice(`PDF "${parsed.name}" attached.`);
@@ -644,7 +646,7 @@ export default function QuizEditorModal({
     }
   };
 
-  const handleGenerateQuestionsWithAi = async () => {
+  const openGenerateQuizModal = () => {
     if (!draft) return;
     const cleanTopic = draft.topic.trim() || extractSubjectName(draft.subject) || draft.title.trim();
     const cleanSubject = draft.subject.trim();
@@ -654,13 +656,26 @@ export default function QuizEditorModal({
       showToast(msg, 'warning');
       return;
     }
+    setValidationError(null);
+    setGenerateModalError(null);
+    setGenerateModalOpen(true);
+  };
+
+  const handleGenerateQuestionsConfirm = async (payload: GenerateQuizConfirmPayload) => {
+    if (!draft) return;
+    const cleanTopic = draft.topic.trim() || extractSubjectName(draft.subject) || draft.title.trim();
+    const cleanSubject = draft.subject.trim();
+    const effectivePdfName = payload.pdfPayload?.name ?? draft.reference_pdf_name ?? null;
+    const effectivePdfText = payload.pdfPayload?.text ?? draft.reference_pdf_text ?? null;
+    const effectivePdfBase64 = payload.pdfPayload?.base64 ?? draft.pdf_base64 ?? null;
+
     setAiGenerating(true);
     setValidationError(null);
+    setGenerateModalError(null);
     setAiNotice(null);
     try {
-      const targetCount = Math.max(1, Math.min(50, draft.questions.length || 5));
       const res = await lmsFetch<{
-        questions: Array<{ prompt: string; options: string[]; correct_index: number; skill?: string }>;
+        questions: Question[];
         generation_source?: string;
         reference_pdf_name?: string | null;
         reference_pdf_text?: string | null;
@@ -668,44 +683,43 @@ export default function QuizEditorModal({
         method: 'POST',
         body: JSON.stringify({
           preview_only: true,
+          quiz_id: draft.id,
           title: draft.title.trim() || cleanTopic,
           subject: cleanSubject,
           topic: cleanTopic,
-          count: targetCount,
-          difficulty: aiDifficulty,
-          pdf_name: draft.reference_pdf_name,
-          pdf_text: draft.reference_pdf_text,
-          pdf_base64: draft.pdf_base64,
+          count: payload.totalQuestions,
+          type_counts: payload.typeCounts,
+          difficulty: payload.difficulty,
+          pdf_name: effectivePdfName,
+          pdf_text: effectivePdfText,
+          pdf_base64: effectivePdfBase64,
         }),
       });
       if (Array.isArray(res.questions) && res.questions.length > 0) {
+        const normalizedGenerated = res.questions.map((q) => normalizeQuestionForEditor(q));
         setDraft((current) => {
           if (!current) return current;
+          const nextQuestions = payload.replaceMode === 'append'
+            ? [...current.questions, ...normalizedGenerated]
+            : normalizedGenerated;
           return {
             ...current,
-            reference_pdf_name: res.reference_pdf_name ?? current.reference_pdf_name,
-            reference_pdf_text: res.reference_pdf_text ?? current.reference_pdf_text,
-            questions: res.questions.map((q) =>
-              normalizeQuestionForEditor({
-                type: 'multiple_choice',
-                prompt: q.prompt || '',
-                skill: q.skill || cleanTopic,
-                points: 1,
-                options: Array.from({ length: 4 }, (_, idx) => q.options?.[idx] || ''),
-                correct_index: Number.isInteger(q.correct_index) ? Number(q.correct_index) : 0,
-              })
-            ),
+            reference_pdf_name: res.reference_pdf_name ?? effectivePdfName ?? current.reference_pdf_name,
+            reference_pdf_text: res.reference_pdf_text ?? effectivePdfText ?? current.reference_pdf_text,
+            pdf_base64: effectivePdfBase64 ?? current.pdf_base64,
+            questions: nextQuestions,
           };
         });
-        const msg = draft.reference_pdf_name
-          ? `Generated ${res.questions.length} questions from "${draft.reference_pdf_name}".`
+        const msg = effectivePdfName
+          ? `Generated ${res.questions.length} questions from "${effectivePdfName}".`
           : `Generated ${res.questions.length} questions for "${cleanTopic}".`;
         setAiNotice(msg);
         showToast(msg, 'success');
+        setGenerateModalOpen(false);
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Could not generate AI questions.';
-      setValidationError(msg);
+      const msg = err instanceof Error ? err.message : 'Could not generate quiz questions.';
+      setGenerateModalError(msg);
       showToast(msg, 'error');
     } finally {
       setAiGenerating(false);
@@ -835,6 +849,7 @@ export default function QuizEditorModal({
   const totalPoints = draft.questions.reduce((sum, q) => sum + (q.points || 1), 0);
 
   return (
+    <>
     <Modal
       isOpen={isOpen}
       onClose={onClose}
@@ -1024,6 +1039,38 @@ export default function QuizEditorModal({
                 </div>
               </div>
             </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', paddingTop: '0.35rem', borderTop: '1px solid rgba(255, 255, 255, 0.06)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                <span className="form-label" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', margin: 0 }}>
+                  <Calendar size={14} style={{ color: '#fbbf24' }} /> Due Date &amp; Time (Optional)
+                </span>
+                {draft.due_at && (
+                  <button
+                    type="button"
+                    onClick={() => setDraft({ ...draft, due_at: null })}
+                    style={{
+                      background: 'transparent',
+                      border: '1px solid rgba(255, 255, 255, 0.14)',
+                      borderRadius: '4px',
+                      color: 'rgba(255, 255, 255, 0.7)',
+                      fontSize: '0.72rem',
+                      padding: '0.15rem 0.5rem',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <input
+                type="datetime-local"
+                className="form-input"
+                value={toDateTimeLocalValue(draft.due_at)}
+                onChange={(event) => setDraft({ ...draft, due_at: fromDateTimeLocalValue(event.target.value) })}
+                aria-label="Quiz Due Date and Time"
+              />
+            </div>
           </section>
 
           {/* 3. Instructions for Students */}
@@ -1044,9 +1091,9 @@ export default function QuizEditorModal({
 
         {/* 4. AI Question Generation & 5. Quiz Options */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1.25rem' }}>
-          {/* 4. AI Question Generation */}
+          {/* 4. Quiz Generation & PDF Reference */}
           <section style={sectionCardStyle}>
-            <h3 style={sectionTitleStyle}>4. AI Question Generation</h3>
+            <h3 style={sectionTitleStyle}>4. Question Generator &amp; PDF Material</h3>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', minWidth: 0, flex: '1 1 180px' }}>
                 <FileText size={16} style={{ color: 'rgba(255, 255, 255, 0.6)', flexShrink: 0 }} />
@@ -1055,7 +1102,9 @@ export default function QuizEditorModal({
                     {draft.reference_pdf_name ? draft.reference_pdf_name : 'Topic or PDF Source'}
                   </div>
                   <div style={{ fontSize: '0.75rem', color: 'rgba(255, 255, 255, 0.55)' }}>
-                    {draft.reference_pdf_name ? 'PDF attached for AI & study review' : `Generates ${draft.questions.length} items from topic or PDF`}
+                    {draft.reference_pdf_name
+                      ? 'Questions generate strictly from inside this PDF'
+                      : 'Choose Multiple Choice, Identification, or True/False'}
                   </div>
                 </div>
               </div>
@@ -1073,16 +1122,11 @@ export default function QuizEditorModal({
                     type="button"
                     title="Remove attached PDF"
                     onClick={() => {
-                      const cleanedInstructions = draft.instructions.replace(
-                        /^Refer to the attached PDF handout \([^)]+\) and choose/i,
-                        'Choose'
-                      );
                       setDraft({
                         ...draft,
                         reference_pdf_name: null,
                         reference_pdf_text: null,
                         pdf_base64: null,
-                        instructions: cleanedInstructions,
                       });
                     }}
                     style={iconActionBtnStyle(false, false)}
@@ -1099,25 +1143,13 @@ export default function QuizEditorModal({
                   <Upload size={13} /> {draft.reference_pdf_name ? 'Replace PDF' : 'Upload PDF'}
                 </Button>
 
-                <select
-                  aria-label="AI Question Difficulty"
-                  value={aiDifficulty}
-                  onChange={(e) => setAiDifficulty(e.target.value as 'easy' | 'medium' | 'challenging')}
-                  className="form-select"
-                  style={{ width: 'auto', height: '32px', padding: '0 1.85rem 0 0.65rem', fontSize: '0.78rem' }}
-                >
-                  <option value="easy">Easy</option>
-                  <option value="medium">Medium</option>
-                  <option value="challenging">Challenging</option>
-                </select>
-
                 <Button
                   type="button"
                   variant="accent"
                   size="sm"
                   disabled={aiGenerating || busy}
                   isLoading={aiGenerating}
-                  onClick={handleGenerateQuestionsWithAi}
+                  onClick={openGenerateQuizModal}
                   style={{ boxShadow: 'none' }}
                 >
                   {!aiGenerating && <Sparkles size={13} />}
@@ -1874,5 +1906,23 @@ export default function QuizEditorModal({
         </section>
       </div>
     </Modal>
+
+    <GenerateQuizModal
+      isOpen={generateModalOpen}
+      onClose={() => {
+        if (!aiGenerating) setGenerateModalOpen(false);
+      }}
+      mode="edit"
+      subject={draft.subject}
+      topic={draft.topic}
+      pdfName={draft.reference_pdf_name}
+      pdfText={draft.reference_pdf_text}
+      hasPdfData={Boolean(draft.pdf_base64 || quiz?.has_pdf_data)}
+      existingQuestionCount={draft.questions.length}
+      isSubmitting={aiGenerating}
+      errorMessage={generateModalError}
+      onConfirm={handleGenerateQuestionsConfirm}
+    />
+    </>
   );
 }

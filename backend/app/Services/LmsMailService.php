@@ -81,7 +81,7 @@ class LmsMailService
         $departments = config('lms.departments', []);
         $name = is_array($departments) ? ($departments[$code] ?? null) : null;
 
-        return $name ? "{$code} — {$name}" : "{$code} Department";
+        return $name ? "{$code} - {$name}" : "{$code} Department";
     }
 
     /**

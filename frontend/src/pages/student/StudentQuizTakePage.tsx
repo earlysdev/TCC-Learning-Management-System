@@ -7,7 +7,6 @@ import {
   ChevronRight,
   Clock3,
   Eye,
-  ExternalLink,
   FileQuestion,
   FileText,
   Info,
@@ -23,6 +22,7 @@ import { lmsFetch, getLmsUser } from '../../lmsApi';
 import type { Question, Quiz, Recommendation, ReviewQuestion, StudentAnswerValue } from '../../lib/types';
 import Button from '../../components/ui/Button';
 import QuizDetailsPdfModal from '../../components/ui/QuizDetailsPdfModal';
+import { StudyReferencesBlock } from '../../components/ui/StudyReferencesBlock';
 import { useToastContext } from '../../contexts/ToastContext';
 
 type QuizResult = {
@@ -236,6 +236,7 @@ export default function StudentQuizTakePage() {
   const [autoSubmittedByTimer, setAutoSubmittedByTimer] = useState(false);
   const [currentQuestionNum, setCurrentQuestionNum] = useState(1);
   const [showPdfModal, setShowPdfModal] = useState(false);
+  const [pdfModalContext, setPdfModalContext] = useState<{ page?: number; excerpt?: string } | null>(null);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() => (
     typeof document !== 'undefined' && Boolean(document.fullscreenElement)
   ));
@@ -1081,14 +1082,17 @@ export default function StudentQuizTakePage() {
                   <ol>{result.recommendation.action_steps.map((step) => <li key={step}>{step}</li>)}</ol>
                 </div>
               )}
-              {quiz.reference_pdf_name ? (
+              {quiz.reference_pdf_name && (
                 <div style={{ marginTop: '1.1rem', borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: '1.1rem' }}>
                   <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.65rem' }}>
                     <FileText size={16} /> Instructor&apos;s Attached Reference PDF
                   </h3>
                   <button
                     type="button"
-                    onClick={() => setShowPdfModal(true)}
+                    onClick={() => {
+                      setPdfModalContext(null);
+                      setShowPdfModal(true);
+                    }}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
@@ -1114,7 +1118,7 @@ export default function StudentQuizTakePage() {
                           {quiz.reference_pdf_name}
                         </div>
                         <div style={{ fontSize: '0.8rem', color: '#cbd5e1', marginTop: '0.15rem' }}>
-                          Click to open and review the instructor&apos;s attached PDF handout for the questions you missed.
+                          Open and review the attached PDF handout for missed items.
                         </div>
                       </div>
                     </div>
@@ -1123,52 +1127,18 @@ export default function StudentQuizTakePage() {
                     </span>
                   </button>
                 </div>
-              ) : (
-                result.recommendation.references && result.recommendation.references.length > 0 && (
-                  <div style={{ marginTop: '1.25rem', borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: '1.25rem' }}>
-                    <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                      <ExternalLink size={16} /> Study References & Learning Materials
-                    </h3>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.75rem' }}>
-                      {result.recommendation.references.map((ref, i) => (
-                        <a
-                          key={i}
-                          href={ref.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          style={{
-                            display: 'flex',
-                            alignItems: 'flex-start',
-                            gap: '0.75rem',
-                            padding: '0.75rem 1rem',
-                            borderRadius: '8px',
-                            background: 'rgba(255,255,255,0.06)',
-                            border: '1px solid rgba(255,255,255,0.1)',
-                            textDecoration: 'none',
-                            transition: 'all 0.2s',
-                            color: 'white',
-                          }}
-                          onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(139,92,246,0.15)'; e.currentTarget.style.borderColor = 'rgba(139,92,246,0.3)'; }}
-                          onMouseLeave={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.06)'; e.currentTarget.style.borderColor = 'rgba(255,255,255,0.1)'; }}
-                        >
-                          <div style={{ background: 'rgba(139,92,246,0.6)', padding: '0.35rem', borderRadius: '6px', flexShrink: 0, marginTop: '0.1rem' }}>
-                            <ExternalLink size={14} style={{ color: 'white' }} />
-                          </div>
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <div style={{ fontWeight: 600, fontSize: '0.9rem', color: '#c4b5fd' }}>{ref.title}</div>
-                            {ref.description && (
-                              <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginTop: '0.15rem', lineHeight: 1.4 }}>{ref.description}</div>
-                            )}
-                            {ref.source_name && (
-                              <div style={{ fontSize: '0.72rem', color: '#718096', marginTop: '0.2rem' }}>Source: {ref.source_name}</div>
-                            )}
-                          </div>
-                        </a>
-                      ))}
-                    </div>
-                  </div>
-                )
               )}
+
+              <StudyReferencesBlock
+                references={result.recommendation.references}
+                onOpenPdfSection={(ref) => {
+                  setPdfModalContext({
+                    page: ref.page,
+                    excerpt: ref.excerpt || ref.description,
+                  });
+                  setShowPdfModal(true);
+                }}
+              />
             </section>
           ) : null}
         </section>
@@ -1176,8 +1146,13 @@ export default function StudentQuizTakePage() {
         {showPdfModal && (
           <QuizDetailsPdfModal
             quiz={quiz}
-            onClose={() => setShowPdfModal(false)}
+            onClose={() => {
+              setShowPdfModal(false);
+              setPdfModalContext(null);
+            }}
             inAssessmentWindow
+            highlightedPage={pdfModalContext?.page}
+            highlightedExcerpt={pdfModalContext?.excerpt}
           />
         )}
       </main>
@@ -1343,7 +1318,7 @@ export default function StudentQuizTakePage() {
                       onClick={() => goToQuestionStep(dispIdx)}
                       title={
                         isLocked
-                          ? `Locked — Answer Question ${firstUnansweredDisplayIdx + 1} first`
+                          ? `Locked: Answer Question ${firstUnansweredDisplayIdx + 1} first`
                           : `Question ${dispIdx + 1}${isAnswered ? ' (Answered)' : ''}`
                       }
                       style={{
@@ -1988,8 +1963,13 @@ export default function StudentQuizTakePage() {
       {showPdfModal && !isBlocked && (
         <QuizDetailsPdfModal
           quiz={quiz}
-          onClose={() => setShowPdfModal(false)}
+          onClose={() => {
+            setShowPdfModal(false);
+            setPdfModalContext(null);
+          }}
           inAssessmentWindow
+          highlightedPage={pdfModalContext?.page}
+          highlightedExcerpt={pdfModalContext?.excerpt}
         />
       )}
     </main>

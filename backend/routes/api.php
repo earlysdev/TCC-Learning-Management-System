@@ -39,13 +39,17 @@ Route::middleware('auth:sanctum')->group(function () {
     // Teacher Quiz Routes
     Route::get('/teacher/dashboard', [QuizController::class, 'teacherDashboard'])
         ->middleware('role:teacher,principal,dean,developer');
+    Route::get('/teacher/quizzes/deleted', [QuizController::class, 'trashedQuizzes'])
+        ->middleware('role:teacher,principal,dean,developer');
     Route::get('/teacher/insights', [QuizController::class, 'teacherInsights'])
         ->middleware('role:teacher,principal,dean,developer');
     Route::get('/teacher/students', [UserController::class, 'teacherStudents'])
         ->middleware('role:teacher,principal,dean,secretary,developer');
     Route::post('/teacher/quizzes', [QuizController::class, 'store'])->middleware('throttle:30,1');
-    Route::post('/teacher/quizzes/generate', [QuizController::class, 'generate'])->middleware('throttle:5,1');
+    Route::post('/teacher/quizzes/generate', [QuizController::class, 'generate'])->middleware('throttle:15,1');
     Route::post('/teacher/quizzes/{quiz}/duplicate', [QuizController::class, 'duplicate'])->middleware('throttle:30,1');
+    Route::post('/teacher/quizzes/{quizId}/restore', [QuizController::class, 'restore'])->middleware('throttle:30,1');
+    Route::delete('/teacher/quizzes/{quizId}/force', [QuizController::class, 'forceDestroy'])->middleware('throttle:30,1');
     Route::put('/teacher/quizzes/{quiz}', [QuizController::class, 'update']);
     Route::patch('/teacher/quizzes/{quiz}', [QuizController::class, 'update']);
     Route::delete('/teacher/quizzes/{quiz}', [QuizController::class, 'destroy']);

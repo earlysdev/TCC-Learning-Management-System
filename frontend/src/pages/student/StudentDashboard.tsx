@@ -8,7 +8,7 @@ import { getYearLevelFromBlock } from '../../lib/constants';
 import { 
   BookOpen, CheckCircle2, Award, Sparkles, Send, 
   ArrowRight, ArrowLeft, Clock, AlertCircle, FileQuestion, Calendar, Trophy,
-  ExternalLink, Loader2, FileText, Info, Eye, Lock
+  Loader2, FileText, Info, Eye, Lock
 } from 'lucide-react';
 import GlassCard from '../../components/ui/GlassCard';
 import StatCard from '../../components/ui/StatCard';
@@ -17,17 +17,9 @@ import Badge from '../../components/ui/Badge';
 import ProfileUpdateCard from '../../components/ui/ProfileUpdateCard';
 import QuizDetailsPdfModal from '../../components/ui/QuizDetailsPdfModal';
 import QuizPrivacyRulesModal from '../../components/ui/QuizPrivacyRulesModal';
+import { StudyReferencesBlock } from '../../components/ui/StudyReferencesBlock';
+import { formatDueDateLabel } from '../../lib/referenceUtils';
 import { useToastContext } from '../../contexts/ToastContext';
-
-function isSafeHttpUrl(url?: string | null): boolean {
-  if (!url || typeof url !== 'string') return false;
-  try {
-    const parsed = new URL(url.trim());
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
 
 export default function StudentDashboard() {
   const { user: authUser } = useAuthContext();
@@ -45,6 +37,8 @@ export default function StudentDashboard() {
   // Taking a quiz state
   const [selectedQuiz, setSelectedQuiz] = useState<Quiz | null>(null);
   const [detailsModalQuiz, setDetailsModalQuiz] = useState<Quiz | null>(null);
+  const [pdfModalContext, setPdfModalContext] = useState<{ page?: number; excerpt?: string } | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const [privacyModalQuiz, setPrivacyModalQuiz] = useState<Quiz | null>(null);
   const [answers, setAnswers] = useState<StudentAnswerValue[]>([]);
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
@@ -150,6 +144,19 @@ export default function StudentDashboard() {
     });
   };
 
+  const isQuizClosed = (quiz: Quiz): boolean => {
+    if (quiz.attempted) return false;
+    if (quiz.is_closed) return true;
+    if (!quiz.due_at) return false;
+    const ts = Date.parse(quiz.due_at);
+    return !Number.isNaN(ts) && nowTick >= ts;
+  };
+
+  useEffect(() => {
+    const interval = window.setInterval(() => setNowTick(Date.now()), 30000);
+    return () => window.clearInterval(interval);
+  }, []);
+
   const isQuizAttemptLocked = (quiz: Quiz): boolean => {
     return Boolean(
       quiz.attempted ||
@@ -161,6 +168,10 @@ export default function StudentDashboard() {
   };
 
   const requestTakeQuiz = (quiz: Quiz) => {
+    if (isQuizClosed(quiz)) {
+      showToast('This quiz is closed because its due date has passed.', 'warning');
+      return;
+    }
     if (isQuizAttemptLocked(quiz)) {
       showToast('This assessment is already completed or locked.', 'warning');
       return;
@@ -170,7 +181,7 @@ export default function StudentDashboard() {
   };
 
   const openQuizWindow = (quiz: Quiz) => {
-    if (isQuizAttemptLocked(quiz)) return;
+    if (isQuizClosed(quiz) || isQuizAttemptLocked(quiz)) return;
     setTakingQuizId(quiz.id);
     markQuizLockedLocally(quiz.id);
     setPrivacyModalQuiz(null);
@@ -345,8 +356,13 @@ export default function StudentDashboard() {
                         <FileText size={11} /> PDF
                       </span>
                     )}
-                    <Badge variant={quiz.attempted ? 'success' : isQuizAttemptLocked(quiz) ? 'warning' : 'primary'}>
-                      {quiz.attempted ? 'Completed • Locked' : isQuizAttemptLocked(quiz) ? 'Started • Locked' : 'Ready'}
+                    {quiz.due_at && (
+                      <Badge variant={isQuizClosed(quiz) ? 'error' : 'warning'}>
+                        Due: {formatDueDateLabel(quiz.due_at)}
+                      </Badge>
+                    )}
+                    <Badge variant={quiz.attempted ? 'success' : isQuizClosed(quiz) ? 'error' : isQuizAttemptLocked(quiz) ? 'warning' : 'primary'}>
+                      {quiz.attempted ? 'Completed • Locked' : isQuizClosed(quiz) ? 'Closed' : isQuizAttemptLocked(quiz) ? 'Started • Locked' : 'Ready'}
                     </Badge>
                   </div>
                 </div>
@@ -439,7 +455,24 @@ export default function StudentDashboard() {
                       <Award size={14} /> View Result
                     </Button>
                   )}
-                  {isQuizAttemptLocked(quiz) ? (
+                  {isQuizClosed(quiz) ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled
+                      title={`This quiz closed on ${formatDueDateLabel(quiz.due_at) || 'the due date'}.`}
+                      style={{
+                        flex: 1,
+                        opacity: 0.72,
+                        cursor: 'not-allowed',
+                        background: 'rgba(239, 68, 68, 0.12)',
+                        borderColor: 'rgba(239, 68, 68, 0.35)',
+                        color: '#fca5a5',
+                      }}
+                    >
+                      <Lock size={14} /> Closed (Due Passed)
+                    </Button>
+                  ) : isQuizAttemptLocked(quiz) ? (
                     <Button
                       variant="outline"
                       size="sm"
@@ -756,14 +789,17 @@ export default function StudentDashboard() {
                 </div>
               )}
 
-              {selectedQuiz.reference_pdf_name ? (
+              {selectedQuiz.reference_pdf_name && (
                 <div style={{ marginTop: '1.25rem', borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '1.25rem' }}>
                   <div style={{ fontSize: '0.85rem', color: 'var(--accent-purple-light)', fontWeight: 700, marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                     <FileText size={14} /> INSTRUCTOR&apos;S ATTACHED REFERENCE PDF:
                   </div>
                   <button
                     type="button"
-                    onClick={() => setDetailsModalQuiz(selectedQuiz)}
+                    onClick={() => {
+                      setPdfModalContext(null);
+                      setDetailsModalQuiz(selectedQuiz);
+                    }}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
@@ -788,7 +824,7 @@ export default function StudentDashboard() {
                           {selectedQuiz.reference_pdf_name}
                         </div>
                         <div style={{ fontSize: '0.8rem', color: 'var(--neutral-300)', marginTop: '0.15rem' }}>
-                          Click to open and study the instructor&apos;s attached PDF handout for the questions you missed.
+                          Open and review the attached PDF handout for missed items.
                         </div>
                       </div>
                     </div>
@@ -797,52 +833,19 @@ export default function StudentDashboard() {
                     </span>
                   </button>
                 </div>
-              ) : (
-                quizResult.recommendation.references && quizResult.recommendation.references.length > 0 && (
-                  <div style={{ marginTop: '1.25rem', borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '1.25rem' }}>
-                    <div style={{ fontSize: '0.85rem', color: 'var(--accent-purple-light)', fontWeight: 700, marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                      <ExternalLink size={14} /> STUDY REFERENCES & LEARNING MATERIALS:
-                    </div>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                      {quizResult.recommendation.references.filter((ref) => isSafeHttpUrl(ref.url)).map((ref, i) => (
-                        <a
-                          key={i}
-                          href={ref.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          style={{
-                            display: 'flex',
-                            alignItems: 'flex-start',
-                            gap: '0.75rem',
-                            padding: '0.75rem 1rem',
-                            borderRadius: 'var(--radius-md)',
-                            background: 'rgba(255,255,255,0.05)',
-                            border: '1px solid rgba(255,255,255,0.08)',
-                            textDecoration: 'none',
-                            transition: 'all 0.2s',
-                            color: 'white',
-                          }}
-                          onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(139,92,246,0.15)'; e.currentTarget.style.borderColor = 'rgba(139,92,246,0.3)'; }}
-                          onMouseLeave={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.05)'; e.currentTarget.style.borderColor = 'rgba(255,255,255,0.08)'; }}
-                        >
-                          <div style={{ background: 'var(--accent-purple)', padding: '0.4rem', borderRadius: 'var(--radius-sm)', flexShrink: 0, marginTop: '0.1rem' }}>
-                            <ExternalLink size={14} style={{ color: 'white' }} />
-                          </div>
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <div style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--accent-purple-light)' }}>{ref.title}</div>
-                            {ref.description && (
-                              <div style={{ fontSize: '0.8rem', color: 'var(--neutral-300)', marginTop: '0.2rem', lineHeight: 1.4 }}>{ref.description}</div>
-                            )}
-                            {ref.source_name && (
-                              <div style={{ fontSize: '0.75rem', color: 'var(--neutral-400)', marginTop: '0.25rem' }}>Source: {ref.source_name}</div>
-                            )}
-                          </div>
-                        </a>
-                      ))}
-                    </div>
-                  </div>
-                )
               )}
+
+              <StudyReferencesBlock
+                references={quizResult.recommendation.references}
+                title="STUDY REFERENCES & LEARNING MATERIALS:"
+                onOpenPdfSection={(ref) => {
+                  setPdfModalContext({
+                    page: ref.page,
+                    excerpt: ref.excerpt || ref.description,
+                  });
+                  setDetailsModalQuiz(selectedQuiz);
+                }}
+              />
             </GlassCard>
           ) : null}
 
@@ -1155,8 +1158,13 @@ export default function StudentDashboard() {
                         <FileText size={11} /> PDF Handout
                       </span>
                     )}
-                    <Badge variant={quiz.attempted ? 'success' : isQuizAttemptLocked(quiz) ? 'warning' : 'warning'}>
-                      {quiz.attempted ? 'Completed • Locked' : isQuizAttemptLocked(quiz) ? 'Attempt Locked' : 'Pending'}
+                    {quiz.due_at && (
+                      <Badge variant={isQuizClosed(quiz) ? 'error' : 'warning'}>
+                        Due: {formatDueDateLabel(quiz.due_at)}
+                      </Badge>
+                    )}
+                    <Badge variant={quiz.attempted ? 'success' : isQuizClosed(quiz) ? 'error' : isQuizAttemptLocked(quiz) ? 'warning' : 'warning'}>
+                      {quiz.attempted ? 'Completed • Locked' : isQuizClosed(quiz) ? 'Closed' : isQuizAttemptLocked(quiz) ? 'Attempt Locked' : 'Pending'}
                     </Badge>
                   </div>
                 </div>
@@ -1249,7 +1257,24 @@ export default function StudentDashboard() {
                       <Award size={15} /> {quiz.allow_review ? 'Result & Review' : 'View Result'}
                     </Button>
                   )}
-                  {isQuizAttemptLocked(quiz) ? (
+                  {isQuizClosed(quiz) ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled
+                      title={`This quiz closed on ${formatDueDateLabel(quiz.due_at) || 'the due date'}.`}
+                      style={{
+                        flex: 1,
+                        opacity: 0.72,
+                        cursor: 'not-allowed',
+                        background: 'rgba(239, 68, 68, 0.12)',
+                        borderColor: 'rgba(239, 68, 68, 0.35)',
+                        color: '#fca5a5',
+                      }}
+                    >
+                      <Lock size={14} /> Closed (Due Passed)
+                    </Button>
+                  ) : isQuizAttemptLocked(quiz) ? (
                     <Button
                       variant="outline"
                       disabled
@@ -1478,11 +1503,14 @@ export default function StudentDashboard() {
                       </div>
                     )}
 
-                    {q.reference_pdf_name ? (
+                    {q.reference_pdf_name && (
                       <div style={{ marginTop: '1rem', borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '1rem' }}>
                         <button
                           type="button"
-                          onClick={() => setDetailsModalQuiz(q)}
+                          onClick={() => {
+                            setPdfModalContext(null);
+                            setDetailsModalQuiz(q);
+                          }}
                           style={{
                             display: 'flex',
                             alignItems: 'center',
@@ -1505,7 +1533,7 @@ export default function StudentDashboard() {
                                 Instructor&apos;s Attached PDF: {q.reference_pdf_name}
                               </div>
                               <div style={{ fontSize: '0.75rem', color: 'var(--neutral-300)' }}>
-                                Click to open and review the attached reference handout
+                                Open and review the attached reference handout
                               </div>
                             </div>
                           </div>
@@ -1514,47 +1542,20 @@ export default function StudentDashboard() {
                           </span>
                         </button>
                       </div>
-                    ) : (
-                      q.recommendation?.references && q.recommendation.references.length > 0 && (
-                        <div style={{ marginTop: '1rem', borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '1rem' }}>
-                          <div style={{ fontSize: '0.8rem', color: 'var(--accent-purple-light)', fontWeight: 700, marginBottom: '0.6rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                            <ExternalLink size={13} /> STUDY REFERENCES:
-                          </div>
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                            {q.recommendation.references.filter((ref) => isSafeHttpUrl(ref.url)).map((ref, idx) => (
-                              <a
-                                key={idx}
-                                href={ref.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: '0.6rem',
-                                  padding: '0.6rem 0.85rem',
-                                  borderRadius: 'var(--radius-md)',
-                                  background: 'rgba(255,255,255,0.04)',
-                                  border: '1px solid rgba(255,255,255,0.06)',
-                                  textDecoration: 'none',
-                                  transition: 'all 0.2s',
-                                  color: 'white',
-                                }}
-                                onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(139,92,246,0.12)'; e.currentTarget.style.borderColor = 'rgba(139,92,246,0.25)'; }}
-                                onMouseLeave={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.04)'; e.currentTarget.style.borderColor = 'rgba(255,255,255,0.06)'; }}
-                              >
-                                <ExternalLink size={14} style={{ color: 'var(--accent-purple-light)', flexShrink: 0 }} />
-                                <div style={{ flex: 1, minWidth: 0 }}>
-                                  <div style={{ fontWeight: 600, fontSize: '0.85rem', color: 'var(--accent-purple-light)' }}>{ref.title}</div>
-                                  {ref.source_name && (
-                                    <div style={{ fontSize: '0.72rem', color: 'var(--neutral-400)' }}>{ref.source_name}</div>
-                                  )}
-                                </div>
-                              </a>
-                            ))}
-                          </div>
-                        </div>
-                      )
                     )}
+
+                    <StudyReferencesBlock
+                      compact
+                      title="STUDY REFERENCES:"
+                      references={q.recommendation?.references}
+                      onOpenPdfSection={(ref) => {
+                        setPdfModalContext({
+                          page: ref.page,
+                          excerpt: ref.excerpt || ref.description,
+                        });
+                        setDetailsModalQuiz(q);
+                      }}
+                    />
                   </>
                 )}
               </GlassCard>
@@ -1656,7 +1657,12 @@ export default function StudentDashboard() {
       {detailsModalQuiz && (
         <QuizDetailsPdfModal
           quiz={detailsModalQuiz}
-          onClose={() => setDetailsModalQuiz(null)}
+          highlightedPage={pdfModalContext?.page}
+          highlightedExcerpt={pdfModalContext?.excerpt}
+          onClose={() => {
+            setDetailsModalQuiz(null);
+            setPdfModalContext(null);
+          }}
           onStartQuiz={(q) => {
             if (q.attempted) {
               openQuiz(q);

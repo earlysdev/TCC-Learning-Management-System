@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\ActivityLog;
 use App\Models\Quiz;
 use App\Models\QuizAttempt;
 use App\Models\SecurityLog;
@@ -39,6 +40,22 @@ class QuizController extends Controller
             ->get();
         $quizzes->each(fn (Quiz $quiz) => $this->repairQuizQuestionsIfNeeded($quiz));
 
+        $deletedQuizzes = collect();
+        if ($this->hasDueAndTrashColumns()) {
+            $trashedQuery = Quiz::onlyTrashed();
+            if ($user->role === 'teacher') {
+                $trashedQuery->where('teacher_id', $user->id);
+            } else {
+                $trashedQuery->visibleTo($user);
+            }
+            $deletedQuizzes = $trashedQuery
+                ->with('teacher:id,name,grade,section,role')
+                ->withCount('attempts')
+                ->withAvg('attempts', 'percentage')
+                ->latest('deleted_at')
+                ->get();
+        }
+
         return response()->json([
             'handled_year_level' => $user->role === 'teacher' ? $user->yearLevelLabel() : null,
             'metrics' => [
@@ -46,8 +63,39 @@ class QuizController extends Controller
                 'published' => $quizzes->where('is_published', true)->count(),
                 'submissions' => $quizzes->sum('attempts_count'),
                 'average' => round((float) ($quizzes->avg('attempts_avg_percentage') ?? 0), 1),
+                'deleted' => $deletedQuizzes->count(),
             ],
             'quizzes' => $quizzes->map(fn (Quiz $quiz) => $this->teacherQuizPayload($quiz)),
+            'deleted_quizzes' => $deletedQuizzes->map(fn (Quiz $quiz) => $this->teacherQuizPayload($quiz))->values(),
+        ]);
+    }
+
+    public function trashedQuizzes(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        $isAuthorized = in_array($user?->role, ['teacher', 'principal', 'dean', 'developer'], true);
+        abort_unless($isAuthorized, 403, 'Your account does not have access to this area.');
+
+        if (! $this->hasDueAndTrashColumns()) {
+            return response()->json(['quizzes' => []]);
+        }
+
+        $query = Quiz::onlyTrashed();
+        if ($user->role === 'teacher') {
+            $query->where('teacher_id', $user->id);
+        } else {
+            $query->visibleTo($user);
+        }
+
+        $trashed = $query
+            ->with('teacher:id,name,grade,section,role')
+            ->withCount('attempts')
+            ->withAvg('attempts', 'percentage')
+            ->latest('deleted_at')
+            ->get();
+
+        return response()->json([
+            'quizzes' => $trashed->map(fn (Quiz $quiz) => $this->teacherQuizPayload($quiz))->values(),
         ]);
     }
 
@@ -116,8 +164,11 @@ class QuizController extends Controller
             'quiz_type' => ['sometimes', 'in:formative,summative'],
             'allow_review' => ['sometimes', 'boolean'],
             'count' => ['nullable', 'integer', 'between:1,50'],
+            'type_counts' => ['sometimes', 'nullable', 'array'],
+            'type_counts.*' => ['integer', 'between:0,50'],
             'instructions' => ['nullable', 'string'],
             'time_limit_minutes' => ['nullable', 'integer', 'between:1,300'],
+            'due_at' => ['sometimes', 'nullable', 'date'],
             'target_type' => ['sometimes', 'in:all,section,individual'],
             'target_sections' => ['sometimes', 'nullable', 'array'],
             'questions' => ['sometimes', 'array', 'min:1'],
@@ -129,14 +180,16 @@ class QuizController extends Controller
         ]);
 
         $cleanTopic = trim($input['topic']);
-        $questionCount = max(1, min(50, (int) ($input['count'] ?? 3)));
+        $typeCounts = is_array($input['type_counts'] ?? null) ? $input['type_counts'] : [];
+        $typePlan = $this->ai->normalizeTypeCounts($typeCounts, (int) ($input['count'] ?? 5));
+        $questionCount = max(1, min(50, array_sum($typePlan)));
         $pdf = $this->extractPdfInput($request, $input);
-        $hasPdf = !empty($pdf['name']) || !empty($pdf['text']) || !empty($pdf['base64']);
+        $hasPdf = ! empty($pdf['name']) || ! empty($pdf['text']) || ! empty($pdf['base64']);
         $useAi = (bool) ($input['generate_with_ai'] ?? $hasPdf);
         $difficulty = (string) ($input['difficulty'] ?? 'medium');
 
         $generatedByAi = false;
-        if (!empty($input['questions'])) {
+        if (! empty($input['questions'])) {
             $questions = $this->normalizeQuizQuestions($input['questions']);
         } elseif ($useAi) {
             $generated = $this->ai->generateQuiz(
@@ -147,11 +200,13 @@ class QuizController extends Controller
                 $pdf['text'],
                 $pdf['base64'],
                 $pdf['name'],
+                $typeCounts,
             );
             $questions = $generated['questions'];
             $generatedByAi = true;
         } else {
             $questions = array_map(fn (int $i) => [
+                'type' => 'multiple_choice',
                 'prompt' => '',
                 'skill' => $cleanTopic,
                 'points' => 1,
@@ -160,11 +215,10 @@ class QuizController extends Controller
             ], range(1, $questionCount));
         }
 
-        $defaultInstructions = $hasPdf && !empty($pdf['name'])
-            ? "Refer to the attached PDF handout ({$pdf['name']}) and choose the best answer for each question. Alt-tabbing, taking screenshots, or opening developer tools is strictly prohibited and monitored."
-            : 'Choose the best answer for each question. Alt-tabbing, taking screenshots, or opening developer tools is strictly prohibited and monitored.';
+        $defaultInstructions = 'Answer all questions within the time limit. Exiting full-screen, switching tabs, or opening unauthorized tools is monitored.';
+        $dueAt = array_key_exists('due_at', $input) ? $this->parseDueAt($input['due_at']) : null;
 
-        $quiz = DB::transaction(function () use ($request, $input, $cleanTopic, $questions, $generatedByAi, $pdf, $defaultInstructions): Quiz {
+        $quiz = DB::transaction(function () use ($request, $input, $cleanTopic, $questions, $generatedByAi, $pdf, $defaultInstructions, $dueAt): Quiz {
             $title = $this->resolveSequentialQuizTitle(
                 (int) $request->user()->id,
                 trim($input['subject']),
@@ -178,7 +232,7 @@ class QuizController extends Controller
                 'title' => $title,
                 'subject' => trim($input['subject']),
                 'topic' => $cleanTopic,
-                'instructions' => !empty(trim((string) ($input['instructions'] ?? ''))) ? trim((string) $input['instructions']) : $defaultInstructions,
+                'instructions' => ! empty(trim((string) ($input['instructions'] ?? ''))) ? trim((string) $input['instructions']) : $defaultInstructions,
                 'questions' => $questions,
                 'allow_review' => (bool) ($input['allow_review'] ?? true),
                 'generated_by_ai' => $generatedByAi,
@@ -187,11 +241,15 @@ class QuizController extends Controller
                 'time_limit_minutes' => $input['time_limit_minutes'] ?? 15,
             ];
 
+            if ($this->hasDueAndTrashColumns() && $dueAt !== null) {
+                $createAttributes['due_at'] = $dueAt;
+            }
+
             if ($this->ensurePdfColumns()) {
                 $createAttributes['quiz_type'] = $input['quiz_type'] ?? 'formative';
                 $createAttributes['reference_pdf_name'] = $pdf['name'];
                 $createAttributes['reference_pdf_text'] = $pdf['text'];
-                if (!empty($pdf['base64']) && strlen($pdf['base64']) <= 12_000_000) {
+                if (! empty($pdf['base64']) && strlen($pdf['base64']) <= 12_000_000) {
                     $createAttributes['reference_pdf_data'] = $pdf['base64'];
                 }
             }
@@ -199,13 +257,15 @@ class QuizController extends Controller
             return Quiz::create($createAttributes);
         });
 
-        \App\Models\ActivityLog::create([
-            'user_id' => $request->user()->id,
-            'action' => 'create_quiz',
-            'description' => "Created ".($generatedByAi ? 'AI' : 'manual')." quiz \"{$quiz->title}\" ({$quiz->subject})".(!empty($pdf['name']) ? " with PDF \"{$pdf['name']}\"" : ''),
-            'ip_address' => $request->ip(),
-            'user_agent' => $request->userAgent(),
-        ]);
+        ActivityLog::record(
+            $request->user(),
+            'create_quiz',
+            'Quiz Created',
+            'Created ' . ($generatedByAi ? 'generated' : 'manual') . " quiz \"{$quiz->title}\" ({$quiz->subject})"
+                . (! empty($pdf['name']) ? " with PDF \"{$pdf['name']}\"" : '')
+                . ($dueAt ? ' due ' . $dueAt->format('M j, Y g:i A') : ''),
+            $request
+        );
 
         return response()->json(['quiz' => $this->teacherQuizPayload($quiz)], 201);
     }
@@ -221,7 +281,10 @@ class QuizController extends Controller
             'quiz_type' => ['sometimes', 'in:formative,summative'],
             'allow_review' => ['sometimes', 'boolean'],
             'time_limit_minutes' => ['sometimes', 'nullable', 'integer', 'between:1,300'],
-            'count' => ['required', 'integer', 'between:1,50'],
+            'due_at' => ['sometimes', 'nullable', 'date'],
+            'count' => ['sometimes', 'nullable', 'integer', 'between:1,50'],
+            'type_counts' => ['sometimes', 'nullable', 'array'],
+            'type_counts.*' => ['integer', 'between:0,50'],
             'difficulty' => ['sometimes', 'in:easy,medium,challenging'],
             'instructions' => ['sometimes', 'nullable', 'string'],
             'target_type' => ['sometimes', 'in:all,section,individual'],
@@ -233,20 +296,49 @@ class QuizController extends Controller
         ]);
         $cleanTopic = trim($input['topic']);
         $difficulty = (string) ($input['difficulty'] ?? 'medium');
+        $typeCounts = is_array($input['type_counts'] ?? null) ? $input['type_counts'] : [];
+        $typePlan = $this->ai->normalizeTypeCounts($typeCounts, (int) ($input['count'] ?? 5));
+        $targetCount = max(1, min(50, array_sum($typePlan)));
         $pdf = $this->extractPdfInput($request, $input);
+
+        // If quiz_id was sent without pdf_base64/text in request, hydrate from existing quiz's stored PDF bytes
+        if (! empty($input['quiz_id']) && empty($pdf['base64']) && empty($pdf['text'])) {
+            $existingQuiz = Quiz::find((int) $input['quiz_id']);
+            if ($existingQuiz && $existingQuiz->teacher_id === $request->user()->id) {
+                $pdf['name'] = $pdf['name'] ?: $existingQuiz->reference_pdf_name;
+                $pdf['text'] = $pdf['text'] ?: $existingQuiz->reference_pdf_text;
+                $pdf['base64'] = $pdf['base64'] ?: $existingQuiz->reference_pdf_data;
+                if (empty($pdf['text']) && ! empty($pdf['base64'])) {
+                    $decoded = @base64_decode((string) $pdf['base64'], true);
+                    if (is_string($decoded) && $decoded !== '') {
+                        $pdf['text'] = $this->ai->extractTextFromPdfBinary($decoded) ?: null;
+                    }
+                }
+            }
+        }
 
         $generated = $this->ai->generateQuiz(
             trim($input['subject']),
             $cleanTopic,
-            (int) $input['count'],
+            $targetCount,
             $difficulty,
             $pdf['text'],
             $pdf['base64'],
             $pdf['name'],
+            $typeCounts,
         );
 
-        // If preview_only is passed (e.g. from inside the Quiz Editor Modal), return the generated questions without creating a duplicate quiz row
-        if (!empty($input['preview_only'])) {
+        // If preview_only is passed (e.g. from inside the Generate Quiz modal or Editor), return generated questions directly
+        if (! empty($input['preview_only'])) {
+            ActivityLog::record(
+                $request->user(),
+                'generate_quiz',
+                'Quiz Questions Generated',
+                "Generated {$targetCount} questions (" . implode(', ', array_map(fn ($k, $v) => "{$v} {$k}", array_keys($typePlan), $typePlan)) . ") for \"{$cleanTopic}\""
+                    . (! empty($pdf['name']) ? " from PDF \"{$pdf['name']}\"" : ''),
+                $request
+            );
+
             return response()->json([
                 'questions' => $generated['questions'],
                 'generation_source' => $generated['source'],
@@ -255,12 +347,10 @@ class QuizController extends Controller
             ]);
         }
 
-        $hasPdf = !empty($pdf['name']) || !empty($pdf['text']);
-        $defaultInstructions = $hasPdf && !empty($pdf['name'])
-            ? "Refer to the attached PDF handout ({$pdf['name']}) and choose the best answer for each question. Alt-tabbing, taking screenshots, or opening developer tools is strictly prohibited and monitored."
-            : 'Choose the best answer for each question. Alt-tabbing, taking screenshots, or opening developer tools is strictly prohibited and monitored.';
+        $defaultInstructions = 'Answer all questions within the time limit. Exiting full-screen, switching tabs, or opening unauthorized tools is monitored.';
+        $dueAt = array_key_exists('due_at', $input) ? $this->parseDueAt($input['due_at']) : null;
 
-        $quiz = DB::transaction(function () use ($request, $input, $cleanTopic, $generated, $pdf, $defaultInstructions): Quiz {
+        $quiz = DB::transaction(function () use ($request, $input, $cleanTopic, $generated, $pdf, $defaultInstructions, $dueAt): Quiz {
             $cleanTitle = $this->resolveSequentialQuizTitle(
                 (int) $request->user()->id,
                 trim($input['subject']),
@@ -274,7 +364,7 @@ class QuizController extends Controller
                 'title' => $cleanTitle,
                 'subject' => trim($input['subject']),
                 'topic' => $cleanTopic,
-                'instructions' => !empty(trim((string) ($input['instructions'] ?? ''))) ? trim((string) $input['instructions']) : $defaultInstructions,
+                'instructions' => ! empty(trim((string) ($input['instructions'] ?? ''))) ? trim((string) $input['instructions']) : $defaultInstructions,
                 'questions' => $generated['questions'],
                 'allow_review' => (bool) ($input['allow_review'] ?? true),
                 'generated_by_ai' => true,
@@ -283,17 +373,30 @@ class QuizController extends Controller
                 'time_limit_minutes' => $input['time_limit_minutes'] ?? 15,
             ];
 
+            if ($this->hasDueAndTrashColumns() && $dueAt !== null) {
+                $createAttributes['due_at'] = $dueAt;
+            }
+
             if ($this->ensurePdfColumns()) {
                 $createAttributes['quiz_type'] = $input['quiz_type'] ?? 'formative';
                 $createAttributes['reference_pdf_name'] = $pdf['name'];
                 $createAttributes['reference_pdf_text'] = $pdf['text'];
-                if (!empty($pdf['base64']) && strlen($pdf['base64']) <= 12_000_000) {
+                if (! empty($pdf['base64']) && strlen($pdf['base64']) <= 12_000_000) {
                     $createAttributes['reference_pdf_data'] = $pdf['base64'];
                 }
             }
 
             return Quiz::create($createAttributes);
         });
+
+        ActivityLog::record(
+            $request->user(),
+            'generate_quiz',
+            'AI Quiz Generated',
+            "Generated quiz \"{$quiz->title}\" ({$quiz->subject}) with {$targetCount} questions"
+                . (! empty($pdf['name']) ? " from PDF \"{$pdf['name']}\"" : ''),
+            $request
+        );
 
         return response()->json(['quiz' => $this->teacherQuizPayload($quiz), 'generation_source' => $generated['source']], 201);
     }
@@ -349,13 +452,13 @@ class QuizController extends Controller
             return Quiz::create($attributes);
         });
 
-        \App\Models\ActivityLog::create([
-            'user_id' => $request->user()->id,
-            'action' => 'duplicate_quiz',
-            'description' => "Duplicated quiz \"{$quiz->title}\" as \"{$duplicatedQuiz->title}\" ({$duplicatedQuiz->subject})",
-            'ip_address' => $request->ip(),
-            'user_agent' => $request->userAgent(),
-        ]);
+        ActivityLog::record(
+            $request->user(),
+            'duplicate_quiz',
+            'Quiz Duplicated',
+            "Duplicated quiz \"{$quiz->title}\" as \"{$duplicatedQuiz->title}\" ({$duplicatedQuiz->subject})",
+            $request
+        );
 
         return response()->json([
             'message' => "Quiz duplicated as \"{$duplicatedQuiz->title}\".",
@@ -372,23 +475,109 @@ class QuizController extends Controller
         $deletedSubject = $quiz->subject;
 
         DB::transaction(function () use ($quiz): void {
-            QuizAttempt::where('quiz_id', $quiz->id)->delete();
-            if (Schema::hasTable('quiz_live_sessions')) {
-                DB::table('quiz_live_sessions')->where('quiz_id', $quiz->id)->delete();
+            if ($quiz->is_published) {
+                $quiz->is_published = false;
+                $quiz->save();
             }
             $quiz->delete();
         });
 
-        \App\Models\ActivityLog::create([
-            'user_id' => $request->user()->id,
-            'action' => 'delete_quiz',
-            'description' => "Deleted quiz \"{$deletedTitle}\" ({$deletedSubject})",
-            'ip_address' => $request->ip(),
-            'user_agent' => $request->userAgent(),
-        ]);
+        ActivityLog::record(
+            $request->user(),
+            'delete_quiz',
+            'Quiz Moved to Deleted Quizzes',
+            "Moved quiz \"{$deletedTitle}\" ({$deletedSubject}) to Deleted Quizzes",
+            $request
+        );
 
         return response()->json([
-            'message' => "Quiz \"{$deletedTitle}\" deleted.",
+            'message' => "Quiz \"{$deletedTitle}\" moved to Deleted Quizzes.",
+        ]);
+    }
+
+    public function restore(Request $request, int $quizId): JsonResponse
+    {
+        $this->requireRole($request, 'teacher');
+
+        if (! $this->hasDueAndTrashColumns()) {
+            abort(404, 'Deleted quiz recovery is unavailable on the current database schema.');
+        }
+
+        $quiz = Quiz::onlyTrashed()->where('id', $quizId)->firstOrFail();
+        abort_unless((int) $quiz->teacher_id === (int) $request->user()->id, 403, 'Unauthorized to restore this quiz.');
+
+        DB::transaction(function () use ($quiz): void {
+            $courseKey = $this->normalizeCourseKey((string) $quiz->subject);
+            $titleLower = mb_strtolower(trim((string) $quiz->title), 'UTF-8');
+
+            $hasTitleConflict = Quiz::query()
+                ->where('teacher_id', $quiz->teacher_id)
+                ->get(['id', 'title', 'subject'])
+                ->contains(fn (Quiz $activeQuiz): bool => $this->normalizeCourseKey((string) $activeQuiz->subject) === $courseKey
+                    && mb_strtolower(trim((string) $activeQuiz->title), 'UTF-8') === $titleLower);
+
+            if ($hasTitleConflict) {
+                $quiz->title = $this->resolveSequentialQuizTitle(
+                    (int) $quiz->teacher_id,
+                    (string) $quiz->subject,
+                    (string) $quiz->title,
+                    true
+                );
+            }
+
+            $quiz->is_published = false;
+            $quiz->save();
+            $quiz->restore();
+        });
+
+        $restoredQuiz = $quiz->fresh()->load('teacher:id,name,grade,section,role')->loadCount('attempts')->loadAvg('attempts', 'percentage');
+
+        ActivityLog::record(
+            $request->user(),
+            'restore_quiz',
+            'Quiz Restored',
+            "Retrieved quiz \"{$restoredQuiz->title}\" ({$restoredQuiz->subject}) from Deleted Quizzes",
+            $request
+        );
+
+        return response()->json([
+            'message' => "Quiz \"{$restoredQuiz->title}\" restored.",
+            'quiz' => $this->teacherQuizPayload($restoredQuiz),
+        ]);
+    }
+
+    public function forceDestroy(Request $request, int $quizId): JsonResponse
+    {
+        $this->requireRole($request, 'teacher');
+
+        if (! $this->hasDueAndTrashColumns()) {
+            abort(404, 'Deleted quiz management is unavailable on the current database schema.');
+        }
+
+        $quiz = Quiz::onlyTrashed()->where('id', $quizId)->firstOrFail();
+        abort_unless((int) $quiz->teacher_id === (int) $request->user()->id, 403, 'Unauthorized to permanently delete this quiz.');
+
+        $deletedTitle = $quiz->title;
+        $deletedSubject = $quiz->subject;
+
+        DB::transaction(function () use ($quiz): void {
+            QuizAttempt::where('quiz_id', $quiz->id)->delete();
+            if (Schema::hasTable('quiz_live_sessions')) {
+                DB::table('quiz_live_sessions')->where('quiz_id', $quiz->id)->delete();
+            }
+            $quiz->forceDelete();
+        });
+
+        ActivityLog::record(
+            $request->user(),
+            'force_delete_quiz',
+            'Quiz Permanently Deleted',
+            "Permanently removed quiz \"{$deletedTitle}\" ({$deletedSubject})",
+            $request
+        );
+
+        return response()->json([
+            'message' => "Quiz \"{$deletedTitle}\" permanently deleted.",
         ]);
     }
 
@@ -405,6 +594,7 @@ class QuizController extends Controller
             'instructions' => ['sometimes', 'string'],
             'allow_review' => ['sometimes', 'boolean'],
             'time_limit_minutes' => ['sometimes', 'nullable', 'integer', 'between:1,300'],
+            'due_at' => ['sometimes', 'nullable', 'date'],
             'shuffle_questions' => ['sometimes', 'boolean'],
             'target_type' => ['sometimes', 'in:all,section,individual'],
             'target_sections' => ['sometimes', 'nullable', 'array'],
@@ -457,6 +647,14 @@ class QuizController extends Controller
             unset($input['reference_pdf_name'], $input['reference_pdf_text'], $input['quiz_type']);
         }
 
+        if (array_key_exists('due_at', $input)) {
+            if ($this->hasDueAndTrashColumns()) {
+                $input['due_at'] = $this->parseDueAt($input['due_at']);
+            } else {
+                unset($input['due_at']);
+            }
+        }
+
         DB::transaction(function () use ($request, $quiz, &$input): void {
             if (array_key_exists('title', $input)) {
                 $input['title'] = $this->resolveSequentialQuizTitle(
@@ -471,9 +669,20 @@ class QuizController extends Controller
             $quiz->update($input);
         });
 
+        $freshQuiz = $quiz->fresh()->loadCount('attempts');
+
+        ActivityLog::record(
+            $request->user(),
+            'update_quiz',
+            'Quiz Updated',
+            "Updated quiz \"{$freshQuiz->title}\" ({$freshQuiz->subject})"
+                . ($freshQuiz->due_at ? ' due ' . $freshQuiz->due_at->format('M j, Y g:i A') : ''),
+            $request
+        );
+
         return response()->json([
             'message' => 'Quiz updated successfully.',
-            'quiz' => $this->teacherQuizPayload($quiz->fresh()->loadCount('attempts')),
+            'quiz' => $this->teacherQuizPayload($freshQuiz),
         ]);
     }
 
@@ -490,27 +699,40 @@ class QuizController extends Controller
             'target_sections' => ['sometimes', 'nullable', 'array'],
             'target_student_ids' => ['sometimes', 'nullable', 'array'],
             'time_limit_minutes' => ['sometimes', 'nullable', 'integer', 'between:1,300'],
+            'due_at' => ['sometimes', 'nullable', 'date'],
             'shuffle_questions' => ['sometimes', 'boolean'],
         ]);
 
         if (! $this->ensurePdfColumns()) {
             unset($input['quiz_type']);
         }
+
+        if (array_key_exists('due_at', $input)) {
+            if ($this->hasDueAndTrashColumns()) {
+                $input['due_at'] = $this->parseDueAt($input['due_at']);
+            } else {
+                unset($input['due_at']);
+            }
+        }
         
         $wasPublished = (bool) $quiz->is_published;
         $quiz->update($input);
 
         if (!$wasPublished && $quiz->is_published) {
-            \App\Models\ActivityLog::create([
-                'user_id' => $request->user()->id,
-                'action' => 'publish_quiz',
-                'description' => "Published quiz \"{$quiz->title}\" ({$quiz->subject})",
-                'ip_address' => $request->ip(),
-                'user_agent' => $request->userAgent(),
-            ]);
+            ActivityLog::record(
+                $request->user(),
+                'publish_quiz',
+                'Quiz Published',
+                "Published quiz \"{$quiz->title}\" ({$quiz->subject})"
+                    . ($quiz->due_at ? ' (Due ' . $quiz->due_at->format('M j, Y g:i A') . ')' : ''),
+                $request
+            );
 
             $quiz->loadMissing('teacher:id,grade,section,role');
             $quizDept = $quiz->department ?: config('lms.default_department', 'CIT');
+            $dueSuffix = $quiz->due_at
+                ? ' Closes ' . $quiz->due_at->copy()->timezone(config('app.timezone', 'Asia/Manila'))->format('M j, Y g:i A') . '.'
+                : '';
             $students = User::where('role', 'student')
                 ->where('department', $quizDept)
                 ->get();
@@ -522,14 +744,22 @@ class QuizController extends Controller
                         'recipient_role' => 'student',
                         'type' => 'quiz_published',
                         'title' => "New Quiz: {$quiz->title}",
-                        'message' => $sameTitleAndTopic
+                        'message' => ($sameTitleAndTopic
                             ? "{$quiz->subject} is now open for taking."
-                            : "{$quiz->subject} ({$quiz->topic}) is now open for taking.",
+                            : "{$quiz->subject} ({$quiz->topic}) is now open for taking.") . $dueSuffix,
                         'data' => ['quiz_id' => $quiz->id],
                         'is_read' => false,
                     ]);
                 }
             }
+        } elseif ($wasPublished && ! $quiz->is_published) {
+            ActivityLog::record(
+                $request->user(),
+                'unpublish_quiz',
+                'Quiz Moved to Draft',
+                "Unpublished quiz \"{$quiz->title}\" ({$quiz->subject})",
+                $request
+            );
         }
 
         return response()->json(['quiz' => $this->teacherQuizPayload($quiz->fresh()->loadCount('attempts'))]);
@@ -566,6 +796,8 @@ class QuizController extends Controller
                 'question_count' => count($quiz->questions ?? []),
                 'target_type' => $quiz->target_type,
                 'time_limit_minutes' => $quiz->time_limit_minutes,
+                'due_at' => $quiz->due_at?->toIso8601String(),
+                'is_closed' => $quiz->isPastDue(),
                 'questions' => $quiz->questions ?? [],
             ],
             'live_sessions' => $liveSessions,
@@ -643,6 +875,8 @@ class QuizController extends Controller
                 'quiz_type' => ($quiz->quiz_type ?? 'formative') === 'summative' ? 'summative' : 'formative',
                 'allow_review' => (bool) $quiz->allow_review,
                 'target_type' => $quiz->target_type,
+                'due_at' => $quiz->due_at?->toIso8601String(),
+                'is_closed' => $quiz->isPastDue(),
                 'attempted' => (bool) $attempt,
                 'started' => $hasStarted,
                 'is_locked' => $hasStarted,
@@ -663,9 +897,17 @@ class QuizController extends Controller
         $student = $request->user();
         abort_unless($this->isStudentEligible($student, $quiz), 403, 'This quiz is not assigned to your section or account.');
 
+        $attempt = QuizAttempt::where('quiz_id', $quiz->id)->where('student_id', $student->id)->first();
+        if (! $attempt && $quiz->isPastDue()) {
+            return response()->json([
+                'message' => $this->closedQuizMessage($quiz),
+                'is_closed' => true,
+                'due_at' => $quiz->due_at?->toIso8601String(),
+            ], 403);
+        }
+
         $this->repairQuizQuestionsIfNeeded($quiz);
 
-        $attempt = QuizAttempt::where('quiz_id', $quiz->id)->where('student_id', $student->id)->first();
         $this->refreshAttemptRecommendationIfNeeded($quiz, $attempt);
         $cleanPdfText = !empty($quiz->reference_pdf_text)
             ? implode(' ', $this->ai->extractCleanSentences((string) $quiz->reference_pdf_text))
@@ -731,6 +973,8 @@ class QuizController extends Controller
                 'shuffle_questions' => (bool) ($quiz->shuffle_questions ?? false),
                 'quiz_type' => ($quiz->quiz_type ?? 'formative') === 'summative' ? 'summative' : 'formative',
                 'allow_review' => (bool) $quiz->allow_review,
+                'due_at' => $quiz->due_at?->toIso8601String(),
+                'is_closed' => $quiz->isPastDue(),
                 'questions' => collect($quiz->questions ?? [])->map(function (array $question): array {
                     $qType = (string) ($question['type'] ?? 'multiple_choice');
                     $hideOptions = in_array($qType, ['identification', 'essay'], true);
@@ -963,6 +1207,29 @@ class QuizController extends Controller
             return response()->json(['message' => 'This quiz has already been submitted.'], 409);
         }
 
+        if ($quiz->isPastDue()) {
+            $allowGraceSubmission = false;
+            $dueAt = $quiz->due_at;
+            if ($dueAt && Carbon::now()->lte($dueAt->copy()->addSeconds(60)) && Schema::hasTable('quiz_live_sessions')) {
+                $liveSession = DB::table('quiz_live_sessions')
+                    ->where('quiz_id', $quiz->id)
+                    ->where('student_id', $student->id)
+                    ->where('status', 'in_progress')
+                    ->first(['started_at']);
+                if ($liveSession && ! empty($liveSession->started_at)) {
+                    $allowGraceSubmission = Carbon::parse($liveSession->started_at)->lt($dueAt);
+                }
+            }
+
+            if (! $allowGraceSubmission) {
+                return response()->json([
+                    'message' => $this->closedQuizMessage($quiz),
+                    'is_closed' => true,
+                    'due_at' => $quiz->due_at?->toIso8601String(),
+                ], 403);
+            }
+        }
+
         $rawSubmittedAnswers = array_values($validated['answers']);
         $answers = [];
         $score = 0;
@@ -1062,6 +1329,14 @@ class QuizController extends Controller
                 ],
             ]);
         }
+
+        ActivityLog::record(
+            $student,
+            'submit_quiz',
+            'Quiz Submitted',
+            "Submitted quiz \"{$quiz->title}\" ({$quiz->subject}) with score {$score}/{$maxScore} ({$percentage}%)",
+            $request
+        );
 
         return response()->json([
             'attempt' => [
@@ -1976,12 +2251,63 @@ class QuizController extends Controller
             'target_sections' => $quiz->target_sections ?? [],
             'target_student_ids' => $quiz->target_student_ids ?? [],
             'time_limit_minutes' => $quiz->time_limit_minutes ?? 15,
+            'due_at' => $quiz->due_at?->toIso8601String(),
+            'is_closed' => $quiz->isPastDue(),
+            'deleted_at' => $quiz->deleted_at?->toIso8601String(),
             'shuffle_questions' => (bool) ($quiz->shuffle_questions ?? false),
             'teacher_grade' => $teacher?->yearLevelLabel(),
             'attempts_count' => $quiz->attempts_count ?? 0,
             'average' => round((float) ($quiz->attempts_avg_percentage ?? 0), 1),
             'questions' => $quiz->questions ?? [],
         ];
+    }
+
+    private function hasDueAndTrashColumns(): bool
+    {
+        static $hasColumns = null;
+        if ($hasColumns === true) {
+            return true;
+        }
+
+        try {
+            $hasColumns = Schema::hasColumn('quizzes', 'due_at')
+                && Schema::hasColumn('quizzes', 'deleted_at');
+
+            return $hasColumns;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function parseDueAt(mixed $value): ?Carbon
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        $raw = trim((string) $value);
+        if ($raw === '') {
+            return null;
+        }
+
+        try {
+            return Carbon::parse($raw)->setTimezone((string) config('app.timezone', 'Asia/Manila'));
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function closedQuizMessage(Quiz $quiz): string
+    {
+        if ($quiz->due_at) {
+            $formatted = $quiz->due_at->copy()
+                ->setTimezone((string) config('app.timezone', 'Asia/Manila'))
+                ->format('M j, Y g:i A');
+
+            return "This quiz closed on {$formatted} because the assigned due date has passed.";
+        }
+
+        return 'This quiz is closed because its assigned due date has passed.';
     }
 
     /**

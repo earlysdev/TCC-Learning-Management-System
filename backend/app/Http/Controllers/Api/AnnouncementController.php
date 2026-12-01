@@ -108,6 +108,14 @@ class AnnouncementController extends Controller
 
         $announcement->update($validated);
 
+        ActivityLog::record(
+            $request->user(),
+            'update_announcement',
+            'Announcement Updated',
+            "Updated announcement \"{$announcement->title}\" ({$announcement->department})",
+            $request
+        );
+
         return response()->json([
             'status' => 'success',
             'message' => 'Announcement updated successfully',
@@ -121,7 +129,17 @@ class AnnouncementController extends Controller
             return $denied;
         }
 
+        $title = $announcement->title;
+        $department = $announcement->department;
         $announcement->delete();
+
+        ActivityLog::record(
+            $request->user(),
+            'delete_announcement',
+            'Announcement Removed',
+            "Removed announcement \"{$title}\" ({$department})",
+            $request
+        );
 
         return response()->json([
             'status' => 'success',

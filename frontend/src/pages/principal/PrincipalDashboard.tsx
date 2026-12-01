@@ -24,6 +24,8 @@ import Badge from '../../components/ui/Badge';
 import Input from '../../components/ui/Input';
 import ProfileUpdateCard from '../../components/ui/ProfileUpdateCard';
 import SecurityLogsPanel from '../../components/security/SecurityLogsPanel';
+import { ActivityLogsPanel } from '../../components/ui/ActivityLogsPanel';
+import { formatDueDateLabel, isQuizPastDueClient } from '../../lib/referenceUtils';
 import {
   AccountCredentialsEmailReceipt,
   buildAccountCreationFeedback,
@@ -185,6 +187,15 @@ export default function PrincipalDashboard() {
       setError(err instanceof Error ? err.message : 'Failed to load dean dashboard data');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadActivityLogs = async () => {
+    try {
+      const actLogs = await lmsFetch<unknown>('/activity-logs').catch(() => []);
+      setActivityLogs(extractCollection<ActivityLog>(actLogs));
+    } catch {
+      // Optional
     }
   };
 
@@ -526,7 +537,7 @@ export default function PrincipalDashboard() {
       await navigator.clipboard.writeText(newPassword);
       showToast('Password copied to clipboard.', 'success');
     } catch {
-      showToast('Could not copy automatically — please copy from the visible field.', 'warning');
+      showToast('Could not copy automatically, please copy from the visible field.', 'warning');
     }
   };
 
@@ -586,7 +597,7 @@ export default function PrincipalDashboard() {
         role: newRole,
         roleLabel,
         department: receiptDepartment,
-        departmentLabel: `${receiptDepartment} — ${getDepartmentName(receiptDepartment)}`,
+        departmentLabel: `${receiptDepartment} - ${getDepartmentName(receiptDepartment)}`,
         schoolYear: res?.data?.school_year || CURRENT_SCHOOL_YEAR,
         lrn: newRole === 'student' ? newStudentId.trim() : null,
         grade: newRole === 'student' ? newYearLevel : assignedTeacherGrade,
@@ -1157,16 +1168,23 @@ export default function PrincipalDashboard() {
             <p style={{ color: 'var(--neutral-300)' }}>No faculty quizzes currently on record.</p>
           </GlassCard>
         ) : (
-          quizzes.map(quiz => (
+          quizzes.map((quiz) => {
+            const isPastDue = isQuizPastDueClient(quiz.due_at, quiz.is_closed);
+            return (
             <GlassCard key={quiz.id}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
                 <div>
-                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '0.25rem' }}>
+                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '0.25rem', flexWrap: 'wrap' }}>
                     <Badge variant="primary">{quiz.subject}</Badge>
                     {quiz.topic && quiz.topic.trim().toLowerCase() !== quiz.title.trim().toLowerCase() && <span style={{ fontSize: '0.85rem', color: 'var(--neutral-300)' }}>{quiz.topic}</span>}
                     <Badge variant={quiz.is_published ? 'success' : 'warning'}>
                       {quiz.is_published ? 'Published' : 'Draft'}
                     </Badge>
+                    {quiz.due_at && (
+                      <Badge variant={isPastDue ? 'error' : 'warning'}>
+                        {isPastDue ? 'Closed' : 'Due'}: {formatDueDateLabel(quiz.due_at)}
+                      </Badge>
+                    )}
                   </div>
                   <h3 style={{ fontSize: '1.25rem', fontWeight: 700, color: 'white' }}>{quiz.title}</h3>
                 </div>
@@ -1181,7 +1199,8 @@ export default function PrincipalDashboard() {
                 </div>
               </div>
             </GlassCard>
-          ))
+            );
+          })
         )}
       </div>
     </div>
@@ -1223,50 +1242,14 @@ export default function PrincipalDashboard() {
   );
 
   const renderActivityLogs = () => (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-      {renderPageHeader(
-        'SYSTEM AUDITING',
-        'Activity Log Master Audit',
-        'Complete log of events across students, teachers, secretaries, and system services.'
-      )}
-
-      <GlassCard style={{ padding: 0, overflow: 'hidden' }}>
-        <div className="table-responsive" style={{ margin: 0 }}>
-          <table style={{ width: '100%', minWidth: '600px', borderCollapse: 'collapse', textAlign: 'left', color: 'white', fontSize: '0.85rem' }}>
-          <thead>
-            <tr style={{ background: 'rgba(255,255,255,0.06)', borderBottom: '1px solid var(--glass-border)' }}>
-              <th style={{ padding: '0.75rem 1rem' }}>Action</th>
-              <th style={{ padding: '0.75rem 1rem' }}>User</th>
-              <th style={{ padding: '0.75rem 1rem' }}>Description</th>
-              <th style={{ padding: '0.75rem 1rem' }}>IP Address</th>
-              <th style={{ padding: '0.75rem 1rem' }}>Timestamp</th>
-            </tr>
-          </thead>
-          <tbody>
-            {activityLogs.length === 0 ? (
-              <tr>
-                <td colSpan={5} style={{ padding: '2rem', textAlign: 'center', color: 'var(--neutral-400)' }}>
-                  No logs available.
-                </td>
-              </tr>
-            ) : (
-              activityLogs.map(log => (
-                <tr key={log.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
-                  <td style={{ padding: '0.75rem 1rem', fontWeight: 600, color: 'var(--primary-300)' }}>{log.action}</td>
-                  <td style={{ padding: '0.75rem 1rem' }}>{log.user?.name || `User #${log.user_id || 'System'}`}</td>
-                  <td style={{ padding: '0.75rem 1rem', color: 'var(--neutral-300)' }}>{log.description || 'No description'}</td>
-                  <td style={{ padding: '0.75rem 1rem', fontFamily: 'monospace' }}>{log.ip_address || '127.0.0.1'}</td>
-                  <td style={{ padding: '0.75rem 1rem', color: 'var(--neutral-400)' }}>
-                    {new Date(log.created_at).toLocaleString()}
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-        </div>
-      </GlassCard>
-    </div>
+    <ActivityLogsPanel
+      logs={activityLogs}
+      eyebrow="SYSTEM AUDITING"
+      title="Activity Log Master Audit"
+      subtitle="Verified user interactions across students, faculty, and administrative accounts."
+      onRefresh={loadActivityLogs}
+      emptyMessage="No user activity logs recorded yet."
+    />
   );
 
   const renderSettings = () => (
@@ -1315,7 +1298,7 @@ export default function PrincipalDashboard() {
           <div className="profile-info-tile">
             <div className="profile-info-label">Department</div>
             <div className="profile-info-value profile-info-value--gold">
-              {departmentCode} — {departmentName}
+              {departmentCode} - {departmentName}
             </div>
           </div>
           <div className="profile-info-tile">
@@ -1512,7 +1495,7 @@ export default function PrincipalDashboard() {
                         <option value="">Select a section…</option>
                         {newYearUsage.map((b) => (
                           <option key={b.block} value={b.block} disabled={b.isFull}>
-                            {b.block} — {b.count}/{MAX_STUDENTS_PER_SECTION}{b.isFull ? ' (Full)' : ''}
+                            {b.block}: {b.count}/{MAX_STUDENTS_PER_SECTION}{b.isFull ? ' (Full)' : ''}
                           </option>
                         ))}
                       </select>
@@ -1693,7 +1676,7 @@ export default function PrincipalDashboard() {
                   <option value="auto">Auto-assign first vacant ({firstVacant})</option>
                   {usage.map((b) => (
                     <option key={b.block} value={b.block} disabled={b.isFull && b.block !== editingStudent.section}>
-                      {b.block} — {b.count}/{MAX_STUDENTS_PER_SECTION}{b.isFull ? ' (Full)' : ''}
+                      {b.block}: {b.count}/{MAX_STUDENTS_PER_SECTION}{b.isFull ? ' (Full)' : ''}
                     </option>
                   ))}
                 </select>

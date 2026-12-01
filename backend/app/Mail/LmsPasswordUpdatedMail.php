@@ -32,8 +32,8 @@ class LmsPasswordUpdatedMail extends Mailable
     public function subjectLine(): string
     {
         return $this->changeSource === 'profile_password_change'
-            ? 'TCC LMS — Account Password & Security Credentials Updated'
-            : 'TCC LMS — Password Reset Confirmed & Account Credentials Summary';
+            ? 'TCC LMS - Account Password & Security Credentials Updated'
+            : 'TCC LMS - Password Reset Confirmed & Account Credentials Summary';
     }
 
     public function envelope(): Envelope
@@ -96,7 +96,7 @@ class LmsPasswordUpdatedMail extends Mailable
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>{$headline} — Tagoloan Community College LMS</title>
+<title>{$headline} - Tagoloan Community College LMS</title>
 </head>
 <body style="margin:0;padding:24px;background-color:#f8fafc;font-family:'Segoe UI',Arial,sans-serif;color:#0f172a;">
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 8px 24px rgba(15,23,42,0.06);">

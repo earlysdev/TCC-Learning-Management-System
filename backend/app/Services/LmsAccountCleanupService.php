@@ -231,6 +231,26 @@ class LmsAccountCleanupService
                 Log::warning('Schema repair for users.dean_department skipped: ' . $e->getMessage());
             }
         }
+
+        if (Schema::hasTable('quizzes') && ! Schema::hasColumn('quizzes', 'due_at')) {
+            try {
+                Schema::table('quizzes', function (Blueprint $table): void {
+                    $table->timestamp('due_at')->nullable()->index();
+                });
+            } catch (\Throwable $e) {
+                Log::warning('Schema repair for quizzes.due_at skipped: ' . $e->getMessage());
+            }
+        }
+
+        if (Schema::hasTable('quizzes') && ! Schema::hasColumn('quizzes', 'deleted_at')) {
+            try {
+                Schema::table('quizzes', function (Blueprint $table): void {
+                    $table->softDeletes();
+                });
+            } catch (\Throwable $e) {
+                Log::warning('Schema repair for quizzes.deleted_at skipped: ' . $e->getMessage());
+            }
+        }
     }
 
     /**
@@ -249,7 +269,13 @@ class LmsAccountCleanupService
             }
 
             $alreadyDone = SystemSetting::get(self::PROVISION_SETTING_KEY);
-            if ($alreadyDone && Schema::hasColumn('users', 'dean_department') && Schema::hasColumn('security_logs', 'department')) {
+            if (
+                $alreadyDone
+                && Schema::hasColumn('users', 'dean_department')
+                && Schema::hasColumn('security_logs', 'department')
+                && Schema::hasColumn('quizzes', 'due_at')
+                && Schema::hasColumn('quizzes', 'deleted_at')
+            ) {
                 return;
             }
 

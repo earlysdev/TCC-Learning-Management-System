@@ -298,7 +298,7 @@ class AuthController extends Controller
             'mail_warning' => $otp['mail_warning'] ?? null,
             'message' => match ($otp['mail_status'] ?? ($otp['mail_sent'] ? 'sent' : 'failed')) {
                 'sent' => "A 6-digit authorization code has been dispatched to {$otp['email_hint']}. Enter it below with your current security password.",
-                'simulated' => "SMTP is in local log mode — your 6-digit authorization code was written to the server log for {$otp['email_hint']}.",
+                'simulated' => "SMTP is in local log mode: your 6-digit authorization code was written to the server log for {$otp['email_hint']}.",
                 default => "Live SMTP delivery failed for {$otp['email_hint']}; check server mail configuration.",
             },
         ], $otp['debug_code'] ?? null));
@@ -400,6 +400,16 @@ class AuthController extends Controller
             'resolved_at' => now(),
         ]);
 
+        ActivityLog::record(
+            $user,
+            'update_profile',
+            $passwordChanged ? 'Password & Profile Updated' : 'Account Profile Updated',
+            $passwordChanged
+                ? "{$user->name} updated their account profile and changed their password via email verification."
+                : "{$user->name} updated their account display name via email verification.",
+            $request
+        );
+
         $emailDispatch = null;
         if ($passwordChanged) {
             $confirmationMail = new LmsPasswordUpdatedMail(
@@ -424,7 +434,17 @@ class AuthController extends Controller
 
     public function logout(Request $request): JsonResponse
     {
-        $request->user()->currentAccessToken()?->delete();
+        $user = $request->user();
+        if ($user) {
+            ActivityLog::record(
+                $user,
+                'logout',
+                'Signed Out of Portal',
+                "{$user->name} signed out from {$this->deviceService->detectDeviceName($request->userAgent())}.",
+                $request
+            );
+            $user->currentAccessToken()?->delete();
+        }
 
         return response()->json(['message' => 'Signed out.']);
     }
