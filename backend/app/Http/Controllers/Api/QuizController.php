@@ -16,6 +16,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class QuizController extends Controller
 {
@@ -168,7 +170,7 @@ class QuizController extends Controller
             'type_counts.*' => ['integer', 'between:0,50'],
             'instructions' => ['nullable', 'string'],
             'time_limit_minutes' => ['nullable', 'integer', 'between:1,300'],
-            'due_at' => ['sometimes', 'nullable', 'date'],
+            'due_at' => ['required', 'date'],
             'target_type' => ['sometimes', 'in:all,section,individual'],
             'target_sections' => ['sometimes', 'nullable', 'array'],
             'questions' => ['sometimes', 'array', 'min:1'],
@@ -177,6 +179,9 @@ class QuizController extends Controller
             'pdf_name' => ['sometimes', 'nullable', 'string', 'max:255'],
             'pdf_text' => ['sometimes', 'nullable', 'string', 'max:500000'],
             'pdf_base64' => ['sometimes', 'nullable', 'string', 'max:12000000'],
+        ], [
+            'due_at.required' => 'Due Date & Time is required.',
+            'due_at.date' => 'Please enter a valid Due Date & Time.',
         ]);
 
         $cleanTopic = trim($input['topic']);
@@ -216,7 +221,7 @@ class QuizController extends Controller
         }
 
         $defaultInstructions = 'Answer all questions within the time limit. Exiting full-screen, switching tabs, or opening unauthorized tools is monitored.';
-        $dueAt = array_key_exists('due_at', $input) ? $this->parseDueAt($input['due_at']) : null;
+        $dueAt = $this->parseRequiredDueAt($input['due_at'] ?? null);
 
         $quiz = DB::transaction(function () use ($request, $input, $cleanTopic, $questions, $generatedByAi, $pdf, $defaultInstructions, $dueAt): Quiz {
             $title = $this->resolveSequentialQuizTitle(
@@ -273,6 +278,7 @@ class QuizController extends Controller
     public function generate(Request $request): JsonResponse
     {
         $this->requireRole($request, 'teacher');
+        $isPreviewOnly = $request->boolean('preview_only');
         $input = $request->validate([
             'quiz_id' => ['sometimes', 'nullable', 'integer'],
             'title' => ['nullable', 'string', 'max:200'],
@@ -281,7 +287,7 @@ class QuizController extends Controller
             'quiz_type' => ['sometimes', 'in:formative,summative'],
             'allow_review' => ['sometimes', 'boolean'],
             'time_limit_minutes' => ['sometimes', 'nullable', 'integer', 'between:1,300'],
-            'due_at' => ['sometimes', 'nullable', 'date'],
+            'due_at' => [Rule::requiredIf(! $isPreviewOnly), 'nullable', 'date'],
             'count' => ['sometimes', 'nullable', 'integer', 'between:1,50'],
             'type_counts' => ['sometimes', 'nullable', 'array'],
             'type_counts.*' => ['integer', 'between:0,50'],
@@ -293,6 +299,9 @@ class QuizController extends Controller
             'pdf_text' => ['sometimes', 'nullable', 'string', 'max:500000'],
             'pdf_base64' => ['sometimes', 'nullable', 'string', 'max:12000000'],
             'preview_only' => ['sometimes', 'boolean'],
+        ], [
+            'due_at.required' => 'Due Date & Time is required.',
+            'due_at.date' => 'Please enter a valid Due Date & Time.',
         ]);
         $cleanTopic = trim($input['topic']);
         $difficulty = (string) ($input['difficulty'] ?? 'medium');
@@ -349,7 +358,7 @@ class QuizController extends Controller
         }
 
         $defaultInstructions = 'Answer all questions within the time limit. Exiting full-screen, switching tabs, or opening unauthorized tools is monitored.';
-        $dueAt = array_key_exists('due_at', $input) ? $this->parseDueAt($input['due_at']) : null;
+        $dueAt = $this->parseRequiredDueAt($input['due_at'] ?? null);
 
         $quiz = DB::transaction(function () use ($request, $input, $cleanTopic, $generated, $pdf, $defaultInstructions, $dueAt): Quiz {
             $cleanTitle = $this->resolveSequentialQuizTitle(
@@ -442,6 +451,10 @@ class QuizController extends Controller
                 'time_limit_minutes' => $quiz->time_limit_minutes ?? 15,
                 'shuffle_questions' => (bool) ($quiz->shuffle_questions ?? false),
             ];
+
+            if ($this->hasDueAndTrashColumns() && $quiz->due_at !== null) {
+                $attributes['due_at'] = $quiz->due_at;
+            }
 
             if ($this->ensurePdfColumns()) {
                 $attributes['quiz_type'] = ($quiz->quiz_type ?? 'formative') === 'summative' ? 'summative' : 'formative';
@@ -595,7 +608,7 @@ class QuizController extends Controller
             'instructions' => ['sometimes', 'string'],
             'allow_review' => ['sometimes', 'boolean'],
             'time_limit_minutes' => ['sometimes', 'nullable', 'integer', 'between:1,300'],
-            'due_at' => ['sometimes', 'nullable', 'date'],
+            'due_at' => [Rule::requiredIf(fn () => $this->hasDueAndTrashColumns() && $quiz->due_at === null), 'filled', 'date'],
             'shuffle_questions' => ['sometimes', 'boolean'],
             'target_type' => ['sometimes', 'in:all,section,individual'],
             'target_sections' => ['sometimes', 'nullable', 'array'],
@@ -615,6 +628,10 @@ class QuizController extends Controller
             'questions.*.correct_answer' => ['sometimes', 'nullable', 'string', 'max:2000'],
             'questions.*.points' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:100'],
             'questions.*.skill' => ['sometimes', 'nullable', 'string', 'max:120'],
+        ], [
+            'due_at.required' => 'Due Date & Time is required.',
+            'due_at.filled' => 'Due Date & Time cannot be cleared.',
+            'due_at.date' => 'Please enter a valid Due Date & Time.',
         ]);
 
         if (isset($input['questions']) && is_array($input['questions'])) {
@@ -648,13 +665,7 @@ class QuizController extends Controller
             unset($input['reference_pdf_name'], $input['reference_pdf_text'], $input['quiz_type']);
         }
 
-        if (array_key_exists('due_at', $input)) {
-            if ($this->hasDueAndTrashColumns()) {
-                $input['due_at'] = $this->parseDueAt($input['due_at']);
-            } else {
-                unset($input['due_at']);
-            }
-        }
+        $this->applyNormalizedDueAt($input);
 
         DB::transaction(function () use ($request, $quiz, &$input): void {
             if (array_key_exists('title', $input)) {
@@ -692,6 +703,7 @@ class QuizController extends Controller
         $this->requireRole($request, 'teacher');
         abort_unless($quiz->teacher_id === $request->user()->id, 403, 'Unauthorized.');
         
+        $publishingNow = $request->boolean('is_published');
         $input = $request->validate([
             'is_published' => ['required', 'boolean'],
             'quiz_type' => ['sometimes', 'in:formative,summative'],
@@ -700,21 +712,23 @@ class QuizController extends Controller
             'target_sections' => ['sometimes', 'nullable', 'array'],
             'target_student_ids' => ['sometimes', 'nullable', 'array'],
             'time_limit_minutes' => ['sometimes', 'nullable', 'integer', 'between:1,300'],
-            'due_at' => ['sometimes', 'nullable', 'date'],
+            'due_at' => [
+                Rule::requiredIf(fn () => $this->hasDueAndTrashColumns() && $publishingNow && $quiz->due_at === null),
+                $publishingNow ? 'filled' : 'nullable',
+                'date',
+            ],
             'shuffle_questions' => ['sometimes', 'boolean'],
+        ], [
+            'due_at.required' => 'Due Date & Time is required before publishing.',
+            'due_at.filled' => 'Due Date & Time cannot be cleared on a published quiz.',
+            'due_at.date' => 'Please enter a valid Due Date & Time.',
         ]);
 
         if (! $this->ensurePdfColumns()) {
             unset($input['quiz_type']);
         }
 
-        if (array_key_exists('due_at', $input)) {
-            if ($this->hasDueAndTrashColumns()) {
-                $input['due_at'] = $this->parseDueAt($input['due_at']);
-            } else {
-                unset($input['due_at']);
-            }
-        }
+        $this->applyNormalizedDueAt($input);
         
         $wasPublished = (bool) $quiz->is_published;
         $quiz->update($input);
@@ -2297,6 +2311,36 @@ class QuizController extends Controller
         } catch (\Throwable) {
             return null;
         }
+    }
+
+    private function parseRequiredDueAt(mixed $value): Carbon
+    {
+        $parsed = $this->parseDueAt($value);
+        if ($parsed === null) {
+            throw ValidationException::withMessages([
+                'due_at' => ['Please enter a valid Due Date & Time.'],
+            ]);
+        }
+
+        return $parsed;
+    }
+
+    /**
+     * Normalize a validated due_at input in-place when schema columns are present,
+     * dropping blank/null entries (e.g. when unpublishing).
+     *
+     * @param array<string, mixed> $input
+     */
+    private function applyNormalizedDueAt(array &$input): void
+    {
+        if (! array_key_exists('due_at', $input)) {
+            return;
+        }
+        if ($this->hasDueAndTrashColumns() && $input['due_at'] !== null && trim((string) $input['due_at']) !== '') {
+            $input['due_at'] = $this->parseRequiredDueAt($input['due_at']);
+            return;
+        }
+        unset($input['due_at']);
     }
 
     private function closedQuizMessage(Quiz $quiz): string

@@ -14,12 +14,18 @@ import {
   getDepartmentName,
 } from '../../lib/constants';
 import { readPdfFile, type ParsedPdfPayload } from '../../lib/pdfUtils';
-import { formatDueDateLabel, fromDateTimeLocalValue, isQuizPastDueClient } from '../../lib/referenceUtils';
-import { 
-  BookOpen, CheckCircle2, Users, Target, Sparkles, 
+import {
+  computePresetDueDateLocal,
+  formatDueDateLabel,
+  fromDateTimeLocalValue,
+  isQuizPastDueClient,
+} from '../../lib/referenceUtils';
+import {
+  BookOpen, CheckCircle2, Users, Target, Sparkles,
   ArrowRight, AlertCircle, Eye, EyeOff, Pencil,
-  ShieldAlert, FileText, Upload, X, Copy, Trash2, Calendar, RotateCcw
+  ShieldAlert, FileText, Upload, X, Copy, Trash2, RotateCcw
 } from 'lucide-react';
+import DueDateField from '../../components/ui/DueDateField';
 import GlassCard from '../../components/ui/GlassCard';
 import StatCard from '../../components/ui/StatCard';
 import Button from '../../components/ui/Button';
@@ -305,6 +311,15 @@ export default function TeacherDashboard() {
     setError(null);
     setNotice(null);
 
+    const dueAtIso = fromDateTimeLocalValue(dueAtLocal);
+    if (!dueAtIso) {
+      const msg = 'Due Date & Time is required before creating a quiz.';
+      setError(msg);
+      showToast(msg, 'warning');
+      document.getElementById('create-quiz-due-at')?.focus();
+      return;
+    }
+
     if (generateWithAi) {
       setGenerateModalError(null);
       setGenerateModalOpen(true);
@@ -319,7 +334,6 @@ export default function TeacherDashboard() {
       const cleanTopic = topic.trim() || derivedSubjectName || 'Course Unit';
       const cleanTitle = quizTitle.trim();
       const questionCount = Math.max(1, Math.min(50, Number(count) || 1));
-      const dueAtIso = fromDateTimeLocalValue(dueAtLocal);
       const data = await lmsFetch<{ quiz: Quiz }>('/teacher/quizzes', {
         method: 'POST',
         body: JSON.stringify({
@@ -381,6 +395,12 @@ export default function TeacherDashboard() {
       const cleanTitle = quizTitle.trim();
       const activePdf = payload.pdfPayload ?? uploadedPdf;
       const dueAtIso = fromDateTimeLocalValue(dueAtLocal);
+      if (!dueAtIso) {
+        const msg = 'Due Date & Time is required before generating this quiz.';
+        setGenerateModalError(msg);
+        showToast(msg, 'warning');
+        return;
+      }
 
       const data = await lmsFetch<{ quiz: Quiz; generation_source?: string }>('/teacher/quizzes/generate', {
         method: 'POST',
@@ -629,7 +649,7 @@ export default function TeacherDashboard() {
           target_student_ids: audience.student_ids,
           student_ids: audience.student_ids,
           time_limit_minutes: audience.time_limit_minutes,
-          due_at: audience.due_at ?? null,
+          due_at: audience.due_at ?? publishingQuiz.due_at ?? null,
           shuffle_questions: audience.shuffle_questions,
         }),
       });
@@ -639,6 +659,7 @@ export default function TeacherDashboard() {
         quiz_type: audience.quiz_type ?? publishingQuiz.quiz_type ?? 'formative',
         allow_review: audience.allow_review ?? Boolean(publishingQuiz.allow_review),
         time_limit_minutes: audience.time_limit_minutes,
+        due_at: audience.due_at ?? publishingQuiz.due_at ?? null,
         shuffle_questions: audience.shuffle_questions,
         audience_type: audience.type,
         audience: { type: audience.type },
@@ -1006,39 +1027,13 @@ export default function TeacherDashboard() {
                 ]}
               />
 
-              <div className="form-group" style={{ margin: 0 }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.4rem' }}>
-                  <label className="form-label" htmlFor="create-quiz-due-at" style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-                    <Calendar size={13} style={{ color: '#fbbf24' }} /> Due Date &amp; Time (Optional)
-                  </label>
-                  {dueAtLocal && (
-                    <button
-                      type="button"
-                      onClick={() => setDueAtLocal('')}
-                      style={{
-                        background: 'transparent',
-                        border: 'none',
-                        color: 'rgba(255,255,255,0.65)',
-                        fontSize: '0.74rem',
-                        cursor: 'pointer',
-                        padding: 0,
-                      }}
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-                <input
-                  id="create-quiz-due-at"
-                  type="datetime-local"
-                  value={dueAtLocal}
-                  onChange={(e) => setDueAtLocal(e.target.value)}
-                  className="form-input"
-                />
-                <span style={{ fontSize: '0.73rem', color: 'rgba(255, 255, 255, 0.5)', marginTop: '0.25rem' }}>
-                  Auto-closes for students when deadline arrives
-                </span>
-              </div>
+              <DueDateField
+                id="create-quiz-due-at"
+                value={dueAtLocal}
+                onChange={setDueAtLocal}
+                helperText="Closes automatically for students when this deadline arrives."
+                emptyHint="Required: select a closing date and time."
+              />
             </div>
           </div>
 
@@ -1342,10 +1337,12 @@ export default function TeacherDashboard() {
                     <Badge variant={quiz.is_published ? 'success' : 'warning'}>
                       {quiz.is_published ? 'Published' : 'Draft'}
                     </Badge>
-                    {quiz.due_at && (
+                    {quiz.due_at ? (
                       <Badge variant={isPastDue ? 'error' : 'warning'}>
                         {isPastDue ? 'Closed' : 'Due'}: {formatDueDateLabel(quiz.due_at)}
                       </Badge>
+                    ) : (
+                      <Badge variant="warning">Set Due Date</Badge>
                     )}
                     <span style={{ fontSize: '0.76rem', color: 'rgba(255, 255, 255, 0.6)', background: 'rgba(255, 255, 255, 0.04)', border: '1px solid rgba(255, 255, 255, 0.08)', padding: '0.15rem 0.55rem', borderRadius: '999px' }}>
                       {quiz.quiz_type === 'summative' ? 'Summative' : 'Formative'}
@@ -1652,6 +1649,7 @@ export default function TeacherDashboard() {
           topic: draft.topic,
           count: draft.count || 5,
           time_limit_minutes: 15,
+          due_at: fromDateTimeLocalValue(computePresetDueDateLocal('one_week')),
           quiz_type: 'formative',
           allow_review: true,
           generate_with_ai: true,
@@ -1662,7 +1660,7 @@ export default function TeacherDashboard() {
       });
       setQuizzes((current) => [data.quiz, ...current.filter((q) => q.id !== data.quiz.id)]);
       setEditingQuiz(data.quiz);
-      setNotice(`AI Remedial Quiz draft "${data.quiz.title}" created from teaching insights. Review and publish when ready.`);
+      setNotice(`AI Remedial Quiz draft "${data.quiz.title}" created with a default 7-day due date. Adjust the deadline and review before publishing.`);
       showToast(`Drafted remedial quiz "${data.quiz.title}"!`, 'success');
       void loadDashboard();
     } catch (err: unknown) {

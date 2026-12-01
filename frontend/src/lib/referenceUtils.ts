@@ -44,6 +44,46 @@ export function getSafeExternalUrl(rawUrl: string | null | undefined): string | 
   }
 }
 
+export type DueDatePresetKey = 'tonight' | 'tomorrow' | 'three_days' | 'one_week';
+
+export const DUE_DATE_PRESETS: ReadonlyArray<{ key: DueDatePresetKey; label: string }> = [
+  { key: 'tonight', label: 'Tonight 11:59 PM' },
+  { key: 'tomorrow', label: 'Tomorrow 5:00 PM' },
+  { key: 'three_days', label: '+3 Days' },
+  { key: 'one_week', label: '+7 Days' },
+];
+
+function formatDateTimeLocal(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/**
+ * Computes a local YYYY-MM-DDTHH:mm deadline string for quick due-date preset pills.
+ */
+export function computePresetDueDateLocal(preset: DueDatePresetKey): string {
+  const target = new Date();
+  target.setSeconds(0, 0);
+
+  if (preset === 'tonight') {
+    target.setHours(23, 59, 0, 0);
+    if (target.getTime() <= Date.now()) {
+      target.setDate(target.getDate() + 1);
+    }
+    return formatDateTimeLocal(target);
+  }
+
+  if (preset === 'tomorrow') {
+    target.setDate(target.getDate() + 1);
+    target.setHours(17, 0, 0, 0);
+    return formatDateTimeLocal(target);
+  }
+
+  target.setDate(target.getDate() + (preset === 'three_days' ? 3 : 7));
+  target.setHours(23, 59, 0, 0);
+  return formatDateTimeLocal(target);
+}
+
 /**
  * Normalizes a datetime ISO/UTC string into HTML <input type="datetime-local"> format
  * in the user's local timezone (YYYY-MM-DDTHH:mm).
@@ -52,8 +92,7 @@ export function toDateTimeLocalValue(isoOrDate: string | null | undefined): stri
   if (!isoOrDate) return '';
   const date = new Date(isoOrDate);
   if (Number.isNaN(date.getTime())) return '';
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return formatDateTimeLocal(date);
 }
 
 /**

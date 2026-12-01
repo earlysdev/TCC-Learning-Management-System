@@ -127,6 +127,7 @@ class QuizDueDateAndTrashTest extends TestCase
             'title' => 'Quiz 1',
             'subject' => 'CS 101 • Computing',
             'topic' => 'Binary Representation',
+            'due_at' => now()->addDays(2)->toIso8601String(),
             'questions' => [
                 [
                     'type' => 'true_false',
@@ -195,6 +196,7 @@ class QuizDueDateAndTrashTest extends TestCase
             'title' => 'Quiz 1',
             'subject' => 'IT 102 • Programming',
             'topic' => 'Loops',
+            'due_at' => now()->addDays(2)->toIso8601String(),
             'questions' => [['type' => 'identification', 'prompt' => 'Keyword to exit loop early?', 'correct_answer' => 'break', 'points' => 1]],
         ])->assertStatus(201)->json('quiz.id');
 
@@ -202,6 +204,7 @@ class QuizDueDateAndTrashTest extends TestCase
             'title' => 'Quiz 2',
             'subject' => 'IT 102 • Programming',
             'topic' => 'Arrays',
+            'due_at' => now()->addDays(2)->toIso8601String(),
             'questions' => [['type' => 'identification', 'prompt' => 'First zero-based array index?', 'correct_answer' => '0', 'points' => 1]],
         ])->assertStatus(201)->json('quiz.id');
 
@@ -209,6 +212,7 @@ class QuizDueDateAndTrashTest extends TestCase
         $this->actingAs($this->teacher)->deleteJson("/api/teacher/quizzes/{$q2}")->assertStatus(200);
         $dup = $this->actingAs($this->teacher)->postJson("/api/teacher/quizzes/{$q1}/duplicate")->assertStatus(201);
         $this->assertSame('Quiz 2', $dup->json('quiz.title'));
+        $this->assertNotNull($dup->json('quiz.due_at'));
 
         // Restoring original Quiz 2 safely increments to Quiz 3 without colliding
         $restoreRes = $this->actingAs($this->teacher)->postJson("/api/teacher/quizzes/{$q2}/restore")->assertStatus(200);
@@ -263,5 +267,91 @@ class QuizDueDateAndTrashTest extends TestCase
         $this->actingAs($this->teacher)->deleteJson("/api/teacher/quizzes/{$quizId}")->assertStatus(200);
         $this->actingAs($otherTeacher)->postJson("/api/teacher/quizzes/{$quizId}/restore")->assertStatus(403);
         $this->actingAs($otherTeacher)->deleteJson("/api/teacher/quizzes/{$quizId}/force")->assertStatus(403);
+    }
+
+    public function test_due_date_is_required_when_creating_generating_updating_or_publishing_quiz(): void
+    {
+        // 1. Creating a quiz without due_at fails validation
+        $this->actingAs($this->teacher)->postJson('/api/teacher/quizzes', [
+            'title' => 'Missing Deadline Quiz',
+            'subject' => 'IT 101 • Computing',
+            'topic' => 'Hardware',
+            'count' => 3,
+        ])->assertStatus(422)->assertJsonValidationErrors(['due_at']);
+
+        // 2. Generating and saving (preview_only: false) without due_at fails validation
+        $this->actingAs($this->teacher)->postJson('/api/teacher/quizzes/generate', [
+            'preview_only' => false,
+            'subject' => 'IT 101 • Computing',
+            'topic' => 'Secure Data Storage',
+            'type_counts' => ['multiple_choice' => 2],
+        ])->assertStatus(422)->assertJsonValidationErrors(['due_at']);
+
+        // 3. Question preview inside editor (preview_only: true) works without re-sending due_at
+        $this->actingAs($this->teacher)->postJson('/api/teacher/quizzes/generate', [
+            'preview_only' => true,
+            'subject' => 'IT 101 • Computing',
+            'topic' => 'Secure Data Storage',
+            'type_counts' => ['multiple_choice' => 2],
+        ])->assertStatus(200)->assertJsonCount(2, 'questions');
+
+        // 4. Create valid quiz with due_at, then ensure clearing due_at on update or publish is rejected
+        $dueIso = now()->addDays(3)->toIso8601String();
+        $quizId = $this->actingAs($this->teacher)->postJson('/api/teacher/quizzes', [
+            'title' => 'Required Deadline Quiz',
+            'subject' => 'IT 101 • Computing',
+            'topic' => 'Hardware',
+            'due_at' => $dueIso,
+            'questions' => [['type' => 'true_false', 'prompt' => 'RAM is volatile memory.', 'options' => ['True', 'False'], 'correct_index' => 0]],
+        ])->assertStatus(201)->json('quiz.id');
+
+        $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$quizId}", [
+            'due_at' => null,
+        ])->assertStatus(422)->assertJsonValidationErrors(['due_at']);
+
+        $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$quizId}", [
+            'due_at' => '',
+        ])->assertStatus(422)->assertJsonValidationErrors(['due_at']);
+
+        // Partial update without due_at succeeds when quiz already has one and preserves due_at
+        $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$quizId}", [
+            'title' => 'Required Deadline Quiz Renamed',
+        ])->assertStatus(200)->assertJsonPath('quiz.title', 'Required Deadline Quiz Renamed');
+        $this->assertNotNull(Quiz::findOrFail($quizId)->due_at);
+
+        $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$quizId}/publish", [
+            'is_published' => true,
+            'due_at' => null,
+        ])->assertStatus(422)->assertJsonValidationErrors(['due_at']);
+
+        // 5. Legacy quiz without due_at cannot be updated or published until due_at is supplied
+        $legacyQuiz = Quiz::create([
+            'teacher_id' => $this->teacher->id,
+            'department' => 'CIT',
+            'title' => 'Legacy No Due Quiz',
+            'subject' => 'IT 101 • Computing',
+            'topic' => 'Legacy Topic',
+            'questions' => [['type' => 'true_false', 'prompt' => 'CPU executes instructions.', 'options' => ['True', 'False'], 'correct_index' => 0]],
+            'is_published' => false,
+            'due_at' => null,
+        ]);
+
+        $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$legacyQuiz->id}", [
+            'title' => 'Updated Legacy Title',
+        ])->assertStatus(422)->assertJsonValidationErrors(['due_at']);
+
+        $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$legacyQuiz->id}/publish", [
+            'is_published' => true,
+        ])->assertStatus(422)->assertJsonValidationErrors(['due_at']);
+
+        // Providing due_at unlocks publishing cleanly, and unpublishing without due_at works
+        $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$legacyQuiz->id}/publish", [
+            'is_published' => true,
+            'due_at' => $dueIso,
+        ])->assertStatus(200);
+
+        $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$legacyQuiz->id}/publish", [
+            'is_published' => false,
+        ])->assertStatus(200)->assertJsonPath('quiz.is_published', false);
     }
 }

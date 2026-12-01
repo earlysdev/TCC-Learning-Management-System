@@ -42,6 +42,7 @@ class QuizTargetingAndAntiCheatTest extends TestCase
             'topic' => 'Cell Biology & Mitochondria',
             'instructions' => 'Time limit 20 mins. Alt-tabbing is prohibited.',
             'time_limit_minutes' => 20,
+            'due_at' => now()->addDays(2)->toIso8601String(),
             'questions' => [
                 [
                     'prompt' => 'Which organelle produces ATP?',
@@ -83,6 +84,7 @@ class QuizTargetingAndAntiCheatTest extends TestCase
             'target_type' => 'section',
             'target_sections' => ['Block - 1A'],
             'time_limit_minutes' => 15,
+            'due_at' => now()->addDays(2)->toIso8601String(),
         ]);
 
         $response->assertStatus(200);
@@ -193,6 +195,7 @@ class QuizTargetingAndAntiCheatTest extends TestCase
             'subject' => 'IT 108 • Data Structures & Algorithms',
             'topic' => 'Binary Search Trees',
             'count' => 12,
+            'due_at' => now()->addDays(2)->toIso8601String(),
         ]);
 
         $response->assertStatus(201);
@@ -207,6 +210,7 @@ class QuizTargetingAndAntiCheatTest extends TestCase
             'subject' => 'IT 108 - Data Structures & Algorithms',
             'topic' => 'AVL Trees',
             'count' => 5,
+            'due_at' => now()->addDays(2)->toIso8601String(),
         ]);
         $secondResponse->assertStatus(201);
         $secondResponse->assertJsonPath('quiz.title', 'Quiz 2');
@@ -230,6 +234,7 @@ class QuizTargetingAndAntiCheatTest extends TestCase
             'topic' => 'Introduction To Computing',
             'quiz_type' => 'summative',
             'time_limit_minutes' => 30,
+            'due_at' => now()->addDays(2)->toIso8601String(),
             'allow_review' => false,
             'instructions' => 'Answer all items carefully.',
             'questions' => [
@@ -281,6 +286,7 @@ class QuizTargetingAndAntiCheatTest extends TestCase
             'subject' => 'IT 101 • Introduction To Computing',
             'topic' => 'Midterm Coverage',
             'count' => 2,
+            'due_at' => now()->addDays(2)->toIso8601String(),
         ]);
         $customRes->assertStatus(201);
         $customId = $customRes->json('quiz.id');
@@ -328,6 +334,7 @@ class QuizTargetingAndAntiCheatTest extends TestCase
             'subject' => 'IT 116 - Advanced Database System',
             'topic' => 'Third Normal Form (3NF)',
             'count' => 4,
+            'due_at' => now()->addDays(2)->toIso8601String(),
             'generate_with_ai' => true,
             'difficulty' => 'medium',
             'pdf_name' => 'Module_4_Database_Normalization.pdf',

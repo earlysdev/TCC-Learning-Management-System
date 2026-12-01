@@ -12,7 +12,6 @@ import {
   Sparkles,
   Upload,
   X,
-  Calendar,
 } from 'lucide-react';
 import type { Question, QuestionType, Quiz, Subject } from '../../lib/types';
 import { buildSubjectOptionsForYear, extractSubjectName, formatCourseLabel } from '../../lib/constants';
@@ -22,6 +21,7 @@ import { lmsFetch } from '../../lmsApi';
 import Modal from '../../components/ui/Modal';
 import Button from '../../components/ui/Button';
 import Select from '../../components/ui/Select';
+import DueDateField from '../../components/ui/DueDateField';
 import { useToastContext } from '../../contexts/ToastContext';
 import { GenerateQuizModal, type GenerateQuizConfirmPayload } from './GenerateQuizModal';
 
@@ -738,6 +738,12 @@ export default function QuizEditorModal({
       setValidationError('Please select a Course Code & Subject and enter a Topic / Unit before saving.');
       return;
     }
+    const dueAtIso = fromDateTimeLocalValue(toDateTimeLocalValue(draft.due_at));
+    if (!dueAtIso) {
+      setValidationError('Due Date & Time is required before saving.');
+      topAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
     if (draft.questions.length === 0) {
       setValidationError('A quiz requires at least one question.');
       return;
@@ -776,6 +782,7 @@ export default function QuizEditorModal({
       subject,
       topic,
       instructions,
+      due_at: dueAtIso,
       time_limit_minutes: Math.max(1, Math.min(300, Number(draft.time_limit_minutes) || 15)),
       shuffle_questions: draft.questions.length >= 3 ? Boolean(draft.shuffle_questions) : false,
       questions: draft.questions.map((question) => {
@@ -895,7 +902,11 @@ export default function QuizEditorModal({
       }
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-        <div ref={topAnchorRef} style={{ display: 'none' }} />
+        <div
+          ref={topAnchorRef}
+          aria-hidden="true"
+          style={{ height: '1px', width: '1px', overflow: 'hidden', marginBottom: '-1.25rem', pointerEvents: 'none' }}
+        />
 
         {validationError && (
           <div
@@ -1040,35 +1051,13 @@ export default function QuizEditorModal({
               </div>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', paddingTop: '0.35rem', borderTop: '1px solid rgba(255, 255, 255, 0.06)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
-                <span className="form-label" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', margin: 0 }}>
-                  <Calendar size={14} style={{ color: '#fbbf24' }} /> Due Date &amp; Time (Optional)
-                </span>
-                {draft.due_at && (
-                  <button
-                    type="button"
-                    onClick={() => setDraft({ ...draft, due_at: null })}
-                    style={{
-                      background: 'transparent',
-                      border: '1px solid rgba(255, 255, 255, 0.14)',
-                      borderRadius: '4px',
-                      color: 'rgba(255, 255, 255, 0.7)',
-                      fontSize: '0.72rem',
-                      padding: '0.15rem 0.5rem',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-              <input
-                type="datetime-local"
-                className="form-input"
+            <div style={{ paddingTop: '0.5rem', borderTop: '1px solid rgba(255, 255, 255, 0.06)' }}>
+              <DueDateField
+                id="edit-quiz-due-at"
                 value={toDateTimeLocalValue(draft.due_at)}
-                onChange={(event) => setDraft({ ...draft, due_at: fromDateTimeLocalValue(event.target.value) })}
-                aria-label="Quiz Due Date and Time"
+                onChange={(nextLocal) => setDraft({ ...draft, due_at: fromDateTimeLocalValue(nextLocal) })}
+                helperText="Quiz closes automatically for students when this deadline arrives."
+                emptyHint="Required: set a closing date and time before saving."
               />
             </div>
           </section>

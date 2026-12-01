@@ -89,6 +89,7 @@ class TeacherYearLevelAndInsightsTest extends TestCase
 
         $publishRes = $this->actingAs($teacher)->patchJson("/api/teacher/quizzes/{$quiz->id}/publish", [
             'is_published' => true,
+            'due_at' => now()->addDays(2)->toIso8601String(),
             'audience' => ['type' => 'all'],
         ]);
         $publishRes->assertOk();

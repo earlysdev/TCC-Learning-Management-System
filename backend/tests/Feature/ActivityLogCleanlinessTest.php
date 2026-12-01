@@ -70,6 +70,7 @@ class ActivityLogCleanlinessTest extends TestCase
             'title' => 'Clean Logging Quiz',
             'subject' => 'IT 101 • Computing',
             'topic' => 'Hardware Fundamentals',
+            'due_at' => now()->addDays(2)->toIso8601String(),
             'questions' => [
                 [
                     'type' => 'true_false',

@@ -296,6 +296,7 @@ class PdfAndMultiTypeGenerationTest extends TestCase
             'title' => 'Saved PDF Quiz',
             'subject' => 'IT 201 • Database Management',
             'topic' => 'Normalization',
+            'due_at' => now()->addDays(2)->toIso8601String(),
             'pdf_name' => 'Normalization.pdf',
             'pdf_base64' => base64_encode($binaryPdf),
             'questions' => [
