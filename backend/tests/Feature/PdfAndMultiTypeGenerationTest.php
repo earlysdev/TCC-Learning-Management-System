@@ -195,4 +195,95 @@ class PdfAndMultiTypeGenerationTest extends TestCase
             $this->assertStringNotContainsString('lrmds.deped.gov.ph', $url);
         }
     }
+
+    public function test_word_tm_td_word_joins_multi_font_cmaps_form_xobjects_and_large_binary_blobs_extract_cleanly(): void
+    {
+        // Simulate a real-world exported module PDF (Word / Canva / Chrome Print):
+        // 1) Large 250KB embedded binary asset object before content (tests PCRE backtrack immunity)
+        // 2) Multi-font subset ToUnicode CMaps sharing identical <0001><0002><0003> CID codes for different glyphs
+        // 3) Horizontal word-by-word Td/Tm positioning on the same line
+        // 4) Nested /Subtype /Form XObject content invoked via /Fm1 Do
+
+        $cmap1 = implode("\n", [
+            '/CIDInit /ProcSet findresource begin',
+            'beginbfchar',
+            '<0001> <0041>', // A
+            '<0002> <0045>', // E
+            '<0003> <0053>', // S
+            'endbfchar',
+            'end',
+        ]);
+
+        $cmap2 = implode("\n", [
+            '/CIDInit /ProcSet findresource begin',
+            'beginbfchar',
+            '<0001> <006B>', // k
+            '<0002> <0065>', // e
+            '<0003> <0079>', // y
+            'endbfchar',
+            'end',
+        ]);
+
+        $pageContent = implode("\n", [
+            'BT',
+            '/F1 14 Tf',
+            '1 0 0 1 72 720 Tm',
+            '<000100020003> Tj', // -> "AES"
+            '1 0 0 1 110 720 Tm',
+            '(encryption protects stored database records with strong secret) Tj',
+            '/F2 12 Tf',
+            '280 0 Td',
+            '<000100020003> Tj', // -> "key" (same CIDs as F1 but different glyph mapping)
+            '1 0 0 1 72 690 Tm',
+            '(rotation policies.) Tj',
+            'ET',
+            '/Fm1 Do',
+        ]);
+
+        $formContent = implode("\n", [
+            'BT',
+            '/F1 12 Tf',
+            '72 640 Td',
+            '(Hashing verifies integrity checksums across backup archives.) Tj',
+            'ET',
+        ]);
+
+        $fakeImageBlob = str_repeat("\xFF\x00\xAB\xCD", 65000); // 260 KB
+
+        $objects = [
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> /XObject << /Fm1 10 0 R >> >> /Contents 9 0 R >>\nendobj\n",
+            "4 0 obj\n<< /Type /XObject /Subtype /Image /Width 100 /Height 100 /Length " . strlen($fakeImageBlob) . " >>\nstream\n{$fakeImageBlob}\nendstream\nendobj\n",
+            "5 0 obj\n<< /Type /Font /Subtype /Type0 /ToUnicode 7 0 R >>\nendobj\n",
+            "6 0 obj\n<< /Type /Font /Subtype /Type0 /ToUnicode 8 0 R >>\nendobj\n",
+            '7 0 obj' . "\n<< /Length " . strlen(gzcompress($cmap1)) . " /Filter /FlateDecode >>\nstream\n" . gzcompress($cmap1) . "\nendstream\nendobj\n",
+            '8 0 obj' . "\n<< /Length " . strlen(gzcompress($cmap2)) . " /Filter /FlateDecode >>\nstream\n" . gzcompress($cmap2) . "\nendstream\nendobj\n",
+            '9 0 obj' . "\n<< /Length " . strlen(gzcompress($pageContent)) . " /Filter /FlateDecode >>\nstream\n" . gzcompress($pageContent) . "\nendstream\nendobj\n",
+            '10 0 obj' . "\n<< /Type /XObject /Subtype /Form /Length " . strlen(gzcompress($formContent)) . " /Filter /FlateDecode >>\nstream\n" . gzcompress($formContent) . "\nendstream\nendobj\n",
+        ];
+
+        $binaryPdf = "%PDF-1.5\n" . implode('', $objects) . "%%EOF";
+
+        $res = $this->actingAs($this->teacher)->postJson('/api/teacher/quizzes/generate', [
+            'preview_only' => true,
+            'title' => 'Wrong Module Title',
+            'subject' => 'IT 305 • Information Assurance',
+            'topic' => 'Wrong Topic',
+            'pdf_name' => 'Module 9 Secure Data Storage.pdf',
+            'pdf_base64' => base64_encode($binaryPdf),
+            'type_counts' => [
+                'multiple_choice' => 1,
+                'identification' => 1,
+                'true_false' => 1,
+            ],
+        ])->assertStatus(200);
+
+        $questions = $res->json('questions');
+        $this->assertCount(3, $questions);
+        $combined = strtolower(json_encode($questions));
+        $this->assertStringContainsString('aes', $combined);
+        $this->assertStringContainsString('key', $combined);
+        $this->assertStringNotContainsString('wrong module title', $combined);
+    }
 }

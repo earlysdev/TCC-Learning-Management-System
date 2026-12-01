@@ -308,7 +308,8 @@ function extractTextFromDecodedStream(decoded: string, cmap: Map<number, string>
 
   for (const block of btBlocks) {
     let blockText = '';
-    const opRegex = /\[([\s\S]*?)\]\s*TJ|(\((?:\\.|[^\\()])*\))\s*(Tj|'|")|(<[0-9A-Fa-f\s]+>)\s*(Tj|'|")|\bT\*/g;
+    let lastTmY: number | null = null;
+    const opRegex = /\[([\s\S]*?)\]\s*TJ|(\((?:\\.|[^\\()])*\))\s*(Tj|'|")|(<[0-9A-Fa-f\s]+>)\s*(Tj|'|")|(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(Td|TD)|(?:-?\d+(?:\.\d+)?\s+){4}(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+Tm\b|\bT\*/g;
     let m: RegExpExecArray | null;
 
     while ((m = opRegex.exec(block)) !== null) {
@@ -317,11 +318,24 @@ function extractTextFromDecodedStream(decoded: string, cmap: Map<number, string>
       } else if (m[2] !== undefined) {
         blockText += unescapePdfLiteral(m[2].slice(1, -1));
         if (m[3] === "'" || m[3] === '"') blockText += '\n';
-        else blockText += ' ';
       } else if (m[4] !== undefined) {
         blockText += decodeHexToUnicode(m[4].slice(1, -1), cmap);
         if (m[5] === "'" || m[5] === '"') blockText += '\n';
-        else blockText += ' ';
+      } else if (m[8] !== undefined) {
+        const dy = parseFloat(m[7] || '0');
+        if (Math.abs(dy) >= 2) {
+          blockText += '\n';
+        } else if (blockText && !blockText.endsWith(' ') && !blockText.endsWith('\n')) {
+          blockText += ' ';
+        }
+      } else if (m[10] !== undefined) {
+        const y = parseFloat(m[10] || '0');
+        if (lastTmY !== null && Math.abs(y - lastTmY) >= 2) {
+          blockText += '\n';
+        } else if (blockText && !blockText.endsWith(' ') && !blockText.endsWith('\n')) {
+          blockText += ' ';
+        }
+        lastTmY = y;
       } else if (m[0] === 'T*') {
         blockText += '\n';
       }
@@ -387,7 +401,7 @@ export async function readPdfFile(file: File): Promise<ParsedPdfPayload> {
     let headerMatch: RegExpExecArray | null;
     let streamCount = 0;
 
-    while ((headerMatch = streamHeaderRegex.exec(raw)) !== null && streamCount < 240) {
+    while ((headerMatch = streamHeaderRegex.exec(raw)) !== null && streamCount < 400) {
       const dict = extractPrecedingDictionary(raw, headerMatch.index);
       if (/\/Subtype\s*\/Image|\/FontFile\d*|\/Type\s*\/XRef/i.test(dict)) {
         continue;

@@ -4,6 +4,7 @@ namespace App\Services;
 
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -358,6 +359,20 @@ class LmsAiService
                             ],
                         ]);
 
+                    // Some model variants reject complex responseSchema alongside inlineData PDFs; retry cleanly with JSON mime type only
+                    if ($response->status() === 400) {
+                        $response = Http::withoutVerifying()
+                            ->withHeaders(['x-goog-api-key' => $key])
+                            ->timeout(35)
+                            ->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent", [
+                                'contents' => [['parts' => $parts]],
+                                'generationConfig' => [
+                                    'responseMimeType' => 'application/json',
+                                    'temperature' => 0.3,
+                                ],
+                            ]);
+                    }
+
                     if ($response->status() === 503 || $response->status() === 429) {
                         continue;
                     }
@@ -375,7 +390,12 @@ class LmsAiService
                     );
 
                     return ['questions' => $questions, 'source' => $hasPdfUploaded ? 'gemini-pdf' : 'gemini'];
-                } catch (\Throwable) {
+                } catch (\Throwable $e) {
+                    Log::warning('Gemini quiz generation attempt failed', [
+                        'model' => $model,
+                        'has_pdf' => $hasPdfUploaded,
+                        'error' => Str::limit($e->getMessage(), 200),
+                    ]);
                     continue;
                 }
             }

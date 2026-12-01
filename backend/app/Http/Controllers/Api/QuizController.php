@@ -1836,7 +1836,8 @@ class QuizController extends Controller
             : null;
 
         if ($base64 !== null) {
-            $base64 = preg_replace('/^data:application\/pdf;base64,/i', '', $base64) ?: null;
+            $base64 = preg_replace('/^data:application\/pdf;base64,/i', '', $base64) ?? '';
+            $base64 = preg_replace('/\s+/', '', $base64) ?: null;
         }
 
         // Sanitize any client-side extracted text so binary/encoding fragments never pollute generation
