@@ -14,3 +14,12 @@ vendor/
 /backend/bootstrap/cache/*.php
 /legacy-reference/
 legacy-reference/
+.agent/
+.agents/
+.claude/
+.cursor/
+.gemini/
+AGENTS.md
+CLAUDE.md
+.vscode/
+/System Features/
