@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use App\Services\PdfQuestionSynthesizer;
 use App\Services\PdfTextExtractor;
 use App\Services\VerifiedReferenceService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -285,5 +286,221 @@ class PdfAndMultiTypeGenerationTest extends TestCase
         $this->assertStringContainsString('aes', $combined);
         $this->assertStringContainsString('key', $combined);
         $this->assertStringNotContainsString('wrong module title', $combined);
+    }
+
+    public function test_regenerating_existing_quiz_with_quiz_id_hydrates_stored_pdf_bytes_even_when_pdf_text_is_sent(): void
+    {
+        $binaryPdf = $this->buildCompressedTestPdf();
+
+        $created = $this->actingAs($this->teacher)->postJson('/api/teacher/quizzes', [
+            'title' => 'Saved PDF Quiz',
+            'subject' => 'IT 201 • Database Management',
+            'topic' => 'Normalization',
+            'pdf_name' => 'Normalization.pdf',
+            'pdf_base64' => base64_encode($binaryPdf),
+            'questions' => [
+                ['type' => 'true_false', 'prompt' => 'First Normal Form enforces atomic values.', 'options' => ['True', 'False'], 'correct_index' => 0],
+            ],
+        ])->assertStatus(201);
+
+        $quizId = $created->json('quiz.id');
+
+        // Simulates QuizEditorModal passing pdf_text & pdf_name without pdf_base64
+        $regen = $this->actingAs($this->teacher)->postJson('/api/teacher/quizzes/generate', [
+            'preview_only' => true,
+            'quiz_id' => $quizId,
+            'subject' => 'IT 201 • Database Management',
+            'topic' => 'Unrelated Override Topic',
+            'pdf_name' => 'Normalization.pdf',
+            'pdf_text' => 'Third Normal Form removes transitive functional dependencies.',
+            'type_counts' => ['identification' => 1, 'multiple_choice' => 1],
+        ])->assertStatus(200);
+
+        $this->assertSame('Normalization.pdf', $regen->json('reference_pdf_name'));
+        $this->assertCount(2, $regen->json('questions'));
+        $combined = strtolower(json_encode($regen->json('questions')));
+        $this->assertStringNotContainsString('unrelated override', $combined);
+    }
+
+    public function test_pdf_slide_deck_generates_standalone_questions_without_pdf_meta_text_banners_or_slop(): void
+    {
+        $contentStream = implode("\n", [
+            'BT',
+            '/F1 16 Tf',
+            '72 740 Td',
+            '(MODULE 09 | INFORMATION ASSURANCE AND SECURITY) Tj',
+            'T*',
+            '(Welcome to Module 09 on Secure Data Storage.) Tj',
+            'T*',
+            '(Core Principles of Secure Data Storage) Tj',
+            'T*',
+            '(Learning Objectives) Tj',
+            'T*',
+            '(At the end of this module, students should be able to explain data storage controls.) Tj',
+            'T*',
+            '(AES-256 encrypts sensitive database files at rest using a 256-bit symmetric key.) Tj',
+            'T*',
+            '(SHA-256 verifies file integrity by producing a fixed 256-bit cryptographic digest.) Tj',
+            'T*',
+            '(Role-Based Access Control restricts storage permissions according to assigned user roles.) Tj',
+            'T*',
+            '(Key Management Services isolate cryptographic keys from application servers and automate key rotation.) Tj',
+            'T*',
+            '(Offsite encrypted backups protect organizational records against ransomware and hardware failure.) Tj',
+            'T*',
+            '(Audit logging tracks every read and write operation performed on protected storage volumes.) Tj',
+            'ET',
+        ]);
+
+        $compressed = gzcompress($contentStream);
+        $objects = [
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n",
+            "4 0 obj\n<< /Length " . strlen($compressed) . " /Filter /FlateDecode >>\nstream\n{$compressed}\nendstream\nendobj\n",
+        ];
+        $slidePdf = "%PDF-1.4\n" . implode('', $objects) . "%%EOF";
+
+        $res = $this->actingAs($this->teacher)->postJson('/api/teacher/quizzes/generate', [
+            'preview_only' => true,
+            'title' => 'Secure Data Storage Quiz',
+            'subject' => 'IT 305 • Information Assurance',
+            'topic' => 'Secure Data Storage',
+            'pdf_name' => 'Module 9 Secure Data Storage.pdf',
+            'pdf_base64' => base64_encode($slidePdf),
+            'type_counts' => [
+                'multiple_choice' => 3,
+                'identification' => 2,
+                'true_false' => 2,
+                'multiple_answer' => 1,
+                'essay' => 1,
+            ],
+            'difficulty' => 'medium',
+        ])->assertStatus(200);
+
+        $questions = $res->json('questions');
+        $this->assertCount(9, $questions);
+
+        $forbiddenSnippets = [
+            'pdf',
+            'attached',
+            'material',
+            'document',
+            'handout',
+            'based on',
+            'according to the',
+            'contrary to',
+            'reading comprehension',
+            'module 09',
+            'welcome to',
+            'learning objectives',
+            'core principles of secure data storage',
+        ];
+
+        $mcqPrompts = [];
+        foreach ($questions as $q) {
+            $prompt = (string) ($q['prompt'] ?? '');
+            $skill = (string) ($q['skill'] ?? '');
+            $answer = (string) ($q['correct_answer'] ?? '');
+            $options = is_array($q['options'] ?? null) ? $q['options'] : [];
+
+            $fieldsToAudit = array_merge([$prompt, $skill, $answer], $options);
+            foreach ($fieldsToAudit as $fieldText) {
+                $str = (string) $fieldText;
+                $lower = strtolower($str);
+                $this->assertStringNotContainsString('—', $str, "Unexpected em-dash in: {$str}");
+                foreach ($forbiddenSnippets as $bad) {
+                    $this->assertStringNotContainsString($bad, $lower, "Found forbidden meta/banner text '{$bad}' in: {$str}");
+                }
+            }
+
+            if (($q['type'] ?? '') === 'true_false') {
+                $this->assertDoesNotMatchRegularExpression('/^true\s*(or|\/)\s*false/i', $prompt);
+            }
+
+            if (($q['type'] ?? '') === 'multiple_choice') {
+                $mcqPrompts[] = $prompt;
+                // Ensure options do not share a repetitive 20-char boilerplate prefix
+                $prefixes = array_map(fn ($o) => strtolower(substr(trim((string) $o), 0, 20)), $options);
+                $this->assertSame(count($options), count(array_unique($prefixes)), 'MCQ options share repetitive boilerplate prefixes: ' . implode(' | ', $options));
+            }
+        }
+
+        // All 3 MCQ prompts should be distinct rather than repeating the same template
+        $this->assertCount(3, array_unique($mcqPrompts));
+    }
+
+    public function test_gemini_meta_phrases_are_scrubbed_and_domain_nouns_are_preserved(): void
+    {
+        /** @var PdfQuestionSynthesizer $synth */
+        $synth = app(PdfQuestionSynthesizer::class);
+
+        $this->assertSame(
+            'What is AES-256?',
+            $synth->stripDocumentMetaReferences('Based on the attached PDF material, what is AES-256?')
+        );
+        $this->assertSame(
+            'Hashing verifies file integrity.',
+            $synth->stripTrueFalsePrefix($synth->stripDocumentMetaReferences('True or False (according to the attached PDF): Hashing verifies file integrity.'))
+        );
+        $this->assertSame(
+            'MongoDB stores records inside a JSON document.',
+            $synth->stripDocumentMetaReferences('MongoDB stores records inside a JSON document.')
+        );
+
+        // Also test full Gemini response scrubbing via Http::fake
+        Config::set('services.gemini.key', 'test-fake-gemini-key');
+        Http::fake([
+            'generativelanguage.googleapis.com/*' => Http::response([
+                'candidates' => [[
+                    'content' => [
+                        'parts' => [[
+                            'text' => json_encode([
+                                'questions' => [
+                                    [
+                                        'type' => 'multiple_choice',
+                                        'prompt' => 'Based on the attached PDF material, what does AES-256 protect?',
+                                        'skill' => 'Reading Comprehension #1',
+                                        'options' => [
+                                            'Stored database files at rest using 256-bit keys.',
+                                            'Public DNS lookups only.',
+                                            'Unencrypted browser bookmarks.',
+                                            'Raw printer spooler margins.',
+                                        ],
+                                        'correct_index' => 0,
+                                    ],
+                                    [
+                                        'type' => 'true_false',
+                                        'prompt' => 'True or False (according to the attached PDF): SHA-256 generates a 256-bit cryptographic digest.',
+                                        'skill' => 'PDF Verification',
+                                        'options' => ['True', 'False'],
+                                        'correct_index' => 0,
+                                    ],
+                                ],
+                            ]),
+                        ]],
+                    ],
+                ]],
+            ], 200),
+        ]);
+
+        $res = $this->actingAs($this->teacher)->postJson('/api/teacher/quizzes/generate', [
+            'preview_only' => true,
+            'subject' => 'IT 305 • Information Assurance',
+            'topic' => 'Secure Data Storage',
+            'pdf_name' => 'Module_9.pdf',
+            'pdf_base64' => base64_encode($this->buildCompressedTestPdf()),
+            'type_counts' => [
+                'multiple_choice' => 1,
+                'true_false' => 1,
+            ],
+        ])->assertStatus(200);
+
+        $questions = $res->json('questions');
+        $this->assertCount(2, $questions);
+        $this->assertSame('What does AES-256 protect?', $questions[0]['prompt']);
+        $this->assertSame('Core Concept', $questions[0]['skill']);
+        $this->assertSame('SHA-256 generates a 256-bit cryptographic digest.', $questions[1]['prompt']);
+        $this->assertSame('Core Concept', $questions[1]['skill']);
     }
 }

@@ -276,11 +276,13 @@ class VerifiedReferenceService
             return [];
         }
 
+        $skipVerify = ! $this->hasSystemCaBundle();
+
         try {
-            $responses = Http::pool(function (Pool $pool) use ($valid): void {
+            $responses = Http::pool(function (Pool $pool) use ($valid, $skipVerify): void {
                 foreach ($valid as $idx => $url) {
                     $pool->as((string) $idx)
-                        ->withoutVerifying()
+                        ->when($skipVerify, fn ($r) => $r->withoutVerifying())
                         ->timeout(3)
                         ->withHeaders(['User-Agent' => 'TCC-LMS-ReferenceChecker/1.0'])
                         ->head($url);
@@ -299,7 +301,7 @@ class VerifiedReferenceService
                     // Retry with minimal range GET if server disallows HEAD (405 / 501)
                     if ($status === 405 || $status === 501) {
                         try {
-                            $getResp = Http::withoutVerifying()
+                            $getResp = Http::when($skipVerify, fn ($r) => $r->withoutVerifying())
                                 ->timeout(3)
                                 ->withHeaders([
                                     'User-Agent' => 'TCC-LMS-ReferenceChecker/1.0',
@@ -333,7 +335,7 @@ class VerifiedReferenceService
         }
 
         try {
-            $resp = Http::withoutVerifying()
+            $resp = Http::when(! $this->hasSystemCaBundle(), fn ($r) => $r->withoutVerifying())
                 ->timeout(4)
                 ->withHeaders(['User-Agent' => 'TCC-LMS-StudyRefs/1.0'])
                 ->get('https://en.wikipedia.org/w/api.php', [
@@ -383,7 +385,7 @@ class VerifiedReferenceService
         }
 
         try {
-            $resp = Http::withoutVerifying()
+            $resp = Http::when(! $this->hasSystemCaBundle(), fn ($r) => $r->withoutVerifying())
                 ->timeout(4)
                 ->withHeaders(['User-Agent' => 'TCC-LMS-StudyRefs/1.0'])
                 ->get('https://developer.mozilla.org/api/v1/search', [
@@ -563,5 +565,19 @@ class VerifiedReferenceService
         ];
 
         return array_slice($matches, 0, 3);
+    }
+
+    /**
+     * Check whether PHP/system CA certificates are configured for strict TLS peer verification.
+     */
+    public function hasSystemCaBundle(): bool
+    {
+        $curlCa = trim((string) ini_get('curl.cainfo'));
+        $opensslCa = trim((string) ini_get('openssl.cafile'));
+
+        return ($curlCa !== '' && file_exists($curlCa))
+            || ($opensslCa !== '' && file_exists($opensslCa))
+            || file_exists('/etc/ssl/certs/ca-certificates.crt')
+            || file_exists('/etc/pki/tls/certs/ca-bundle.crt');
     }
 }

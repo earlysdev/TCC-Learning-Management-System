@@ -32,7 +32,9 @@ class ActivityLogController extends Controller
             $escaped = addcslashes($searchTerm, '%_\\');
             $query->where(function ($q) use ($escaped): void {
                 $q->where('action', 'like', "%{$escaped}%")
-                    ->orWhere('description', 'like', "%{$escaped}%");
+                    ->orWhere('description', 'like', "%{$escaped}%")
+                    ->orWhere('metadata', 'like', "%{$escaped}%")
+                    ->orWhereHas('user', fn ($uq) => $uq->where('name', 'like', "%{$escaped}%"));
             });
         }
 

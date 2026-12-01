@@ -13,6 +13,7 @@ class LmsAiService
     public function __construct(
         private readonly ?PdfTextExtractor $pdfExtractor = null,
         private readonly ?VerifiedReferenceService $referenceService = null,
+        private readonly ?PdfQuestionSynthesizer $questionSynthesizer = null,
     ) {}
 
     private function extractor(): PdfTextExtractor
@@ -23,6 +24,11 @@ class LmsAiService
     private function refs(): VerifiedReferenceService
     {
         return $this->referenceService ?? new VerifiedReferenceService($this->extractor());
+    }
+
+    private function synthesizer(): PdfQuestionSynthesizer
+    {
+        return $this->questionSynthesizer ?? new PdfQuestionSynthesizer();
     }
 
     /**
@@ -170,6 +176,39 @@ class LmsAiService
             }
 
             $type = (string) ($q['type'] ?? 'multiple_choice');
+            if ($type === 'multiple_answer') {
+                $options = array_values($q['options']);
+                if (count($options) < 2) {
+                    $randomized[] = $q;
+                    continue;
+                }
+                $correctIndices = is_array($q['correct_indices'] ?? null) && ! empty($q['correct_indices'])
+                    ? array_map('intval', $q['correct_indices'])
+                    : [(int) ($q['correct_index'] ?? 0)];
+                $pairs = [];
+                foreach ($options as $i => $opt) {
+                    $pairs[] = ['text' => $opt, 'correct' => in_array($i, $correctIndices, true)];
+                }
+                shuffle($pairs);
+                $newOptions = [];
+                $newCorrect = [];
+                foreach ($pairs as $newIdx => $pair) {
+                    $newOptions[] = $pair['text'];
+                    if ($pair['correct']) {
+                        $newCorrect[] = $newIdx;
+                    }
+                }
+                if ($newCorrect === []) {
+                    $newCorrect = [0];
+                }
+                $q['options'] = $newOptions;
+                $q['correct_indices'] = $newCorrect;
+                $q['correct_index'] = $newCorrect[0];
+                $q['correct_answer'] = $newOptions[$newCorrect[0]] ?? '';
+                $randomized[] = $q;
+                continue;
+            }
+
             if ($type !== 'multiple_choice') {
                 $randomized[] = $q;
                 continue;
@@ -294,17 +333,20 @@ class LmsAiService
             $typeBreakdownStr = implode("\n", $typeSpecLines);
 
             $prompt = $hasPdfUploaded
-                ? "You are creating an assessment strictly from the attached PDF document.\n"
+                ? "You are an experienced college instructor writing a standalone {$difficulty} exam.\n"
                     . "CRITICAL RULES:\n"
-                    . "1. Base EVERY question, option, and answer STRICTLY on facts, definitions, procedures, and explanations written INSIDE the PDF content. Do NOT infer or invent questions from the PDF file name, document title, or outside knowledge.\n"
-                    . "2. Do NOT include em-dashes or generic meta commentary about the PDF.\n"
-                    . "3. Generate EXACTLY {$targetCount} {$difficulty} questions matching this exact type distribution:\n{$typeBreakdownStr}\n\n"
-                    . ($cleanPdfText !== '' ? "Extracted PDF Content:\n" . Str::limit($cleanPdfText, 12000, '') . "\n\n" : '')
+                    . "1. Ground every question, option, and answer strictly in the facts, definitions, mechanisms, and concepts inside the provided source content. Ignore cover slides, module banners, tables of contents, author credits, and greetings. Do NOT guess from the filename.\n"
+                    . "2. Write EVERY prompt, option, answer, and skill label as a direct standalone exam question. NEVER mention \"PDF\", \"attached\", \"material\", \"materials\", \"document\", \"handout\", \"module\", \"slides\", \"passage\", \"text\", \"based on\", \"according to\", or \"contrary to\".\n"
+                    . "3. Vary question stems naturally. Make wrong choices plausible domain misconceptions, never repetitive prefixes or obvious giveaways. Avoid em-dashes and generic labels like \"Reading Comprehension #1\".\n"
+                    . "4. For true_false, write a clean declarative statement without a \"True or False:\" prefix.\n"
+                    . "5. Generate EXACTLY {$targetCount} {$difficulty} questions matching this exact type distribution:\n{$typeBreakdownStr}\n\n"
+                    . ($cleanPdfText !== '' ? "Source Reference Content:\n" . Str::limit($cleanPdfText, 12000, '') . "\n\n" : '')
                     . 'Return strictly valid JSON matching the schema.'
-                : "Create an academic {$difficulty} quiz for {$subject} covering topic: {$topic}.\n"
+                : "You are an experienced college instructor writing a standalone {$difficulty} quiz for {$subject} covering {$topic}.\n"
                     . "CRITICAL RULES:\n"
-                    . "1. Use clear, concise academic phrasing. Avoid em-dashes and avoid generic filler text.\n"
-                    . "2. Generate EXACTLY {$targetCount} questions matching this exact type distribution:\n{$typeBreakdownStr}\n\n"
+                    . "1. Write direct, varied exam questions with plausible subject-matter distractors. Avoid repetitive stems, em-dashes, and generic filler labels.\n"
+                    . "2. For true_false, write a clean declarative statement without a \"True or False:\" prefix.\n"
+                    . "3. Generate EXACTLY {$targetCount} questions matching this exact type distribution:\n{$typeBreakdownStr}\n\n"
                     . 'Return strictly valid JSON matching the schema.';
 
             $schema = [
@@ -347,9 +389,7 @@ class LmsAiService
 
             foreach ($this->candidateModels() as $model) {
                 try {
-                    $response = Http::withoutVerifying()
-                        ->withHeaders(['x-goog-api-key' => $key])
-                        ->timeout(35)
+                    $response = $this->geminiClient($key, 35)
                         ->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent", [
                             'contents' => [['parts' => $parts]],
                             'generationConfig' => [
@@ -361,9 +401,7 @@ class LmsAiService
 
                     // Some model variants reject complex responseSchema alongside inlineData PDFs; retry cleanly with JSON mime type only
                     if ($response->status() === 400) {
-                        $response = Http::withoutVerifying()
-                            ->withHeaders(['x-goog-api-key' => $key])
-                            ->timeout(35)
+                        $response = $this->geminiClient($key, 35)
                             ->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent", [
                                 'contents' => [['parts' => $parts]],
                                 'generationConfig' => [
@@ -412,6 +450,13 @@ class LmsAiService
             }
 
             $pdfQuestions = $this->generateMultiTypeQuestionsFromPdfText($cleanSentences, $plan);
+            if ($pdfQuestions === []) {
+                throw ValidationException::withMessages([
+                    'pdf' => [
+                        'Readable text could not be extracted from inside the attached PDF. Upload a searchable text-based PDF (not an image-only scan) so questions can be generated directly from its content.',
+                    ],
+                ]);
+            }
 
             return [
                 'questions' => $pdfQuestions,
@@ -583,7 +628,7 @@ class LmsAiService
 
         foreach ($this->candidateModels() as $model) {
             try {
-                $response = Http::withoutVerifying()->withHeaders(['x-goog-api-key' => $key])->timeout(18)->post(
+                $response = $this->geminiClient($key, 18)->post(
                     "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent",
                     ['contents' => [['parts' => $parts]], 'generationConfig' => ['responseMimeType' => 'application/json', 'temperature' => 0.3]],
                 );
@@ -673,7 +718,7 @@ class LmsAiService
 
         foreach ($this->candidateModels() as $model) {
             try {
-                $response = Http::withoutVerifying()->withHeaders(['x-goog-api-key' => $key])->timeout(18)->post(
+                $response = $this->geminiClient($key, 18)->post(
                     "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent",
                     [
                         'contents' => [['parts' => [['text' => $prompt]]]],
@@ -882,7 +927,7 @@ class LmsAiService
     }
 
     /**
-     * Build genuine factual multi-type questions strictly from parsed PDF sentences.
+     * Build genuine standalone multi-type exam questions strictly from parsed PDF facts.
      * Supports multiple_choice, identification, true_false, multiple_answer, and essay.
      *
      * @param array<int, string> $sentences
@@ -891,295 +936,23 @@ class LmsAiService
      */
     private function generateMultiTypeQuestionsFromPdfText(array $sentences, array $plan): array
     {
-        $cleanFacts = array_values(array_filter(array_map('trim', $sentences), fn (string $s) => strlen($s) >= 20));
-        if ($cleanFacts === []) {
+        $questions = $this->synthesizer()->synthesize($sentences, $plan);
+        if ($questions === []) {
             return [];
-        }
-
-        $factsCount = count($cleanFacts);
-        $cursor = 0;
-        $questions = [];
-
-        foreach ($plan as $qType => $qty) {
-            for ($i = 0; $i < $qty; $i++) {
-                $fact = $cleanFacts[$cursor % $factsCount];
-                $cursor++;
-
-                $questions[] = match ($qType) {
-                    'identification' => $this->buildPdfIdentificationQuestion($fact, $cleanFacts, $cursor),
-                    'true_false' => $this->buildPdfTrueFalseQuestion($fact, $cleanFacts, $i),
-                    'multiple_answer' => $this->buildPdfMultipleAnswerQuestion($fact, $cleanFacts, $cursor),
-                    'essay' => $this->buildPdfEssayQuestion($fact, $cursor),
-                    default => $this->buildPdfMcqQuestion($fact, $cleanFacts, $cursor),
-                };
-            }
         }
 
         return $this->randomizeOptionsPreservingCorrectAnswer($questions);
     }
 
     /**
-     * @param array<int, string> $allFacts
-     * @return array<string, mixed>
+     * Sanitize generated text and remove any accidental meta-references to PDFs/handouts/materials.
      */
-    private function buildPdfMcqQuestion(string $fact, array $allFacts, int $seed): array
+    private function cleanQuestionText(string $text): string
     {
-        $parsed = $this->extractTermAndDefinition($fact);
-        $shortFact = Str::limit($fact, 165);
-        $distractors = [];
+        $stripped = trim(strip_tags($text));
+        $sanitized = $this->sanitizeAcademicText($stripped);
 
-        if ($parsed !== null) {
-            $term = $parsed['term'];
-            $definition = Str::limit($parsed['definition'], 160);
-            $prompt = "Based on the attached document, what accurately describes {$term}?";
-            $skill = Str::limit($term, 80);
-            $correctText = $definition;
-
-            // Gather contrasting statements from other facts inside the same PDF
-            foreach ($allFacts as $candidateFact) {
-                if (count($distractors) >= 3) {
-                    break;
-                }
-                if ($candidateFact === $fact) {
-                    continue;
-                }
-                $altParsed = $this->extractTermAndDefinition($candidateFact);
-                $altText = $altParsed !== null
-                    ? Str::limit($altParsed['definition'], 155)
-                    : Str::limit($candidateFact, 155);
-                if (strcasecmp($altText, $correctText) !== 0 && ! in_array($altText, $distractors, true)) {
-                    $distractors[] = $altText;
-                }
-            }
-        } else {
-            $prompt = 'Which statement accurately reflects a fact stated in the attached PDF material?';
-            $skill = 'Reading Comprehension #' . $seed;
-            $correctText = $shortFact;
-        }
-
-        // Fill remaining distractor slots strictly by inverting/negating actual PDF facts
-        $variantIdx = 0;
-        while (count($distractors) < 3) {
-            $sourceFact = $allFacts[($seed + $variantIdx) % count($allFacts)];
-            $negated = $this->createFactualNegation($sourceFact, $allFacts, $seed + $variantIdx);
-            $negatedLimited = Str::limit($negated, 160);
-            if (
-                strcasecmp($negatedLimited, $correctText) !== 0
-                && ! in_array($negatedLimited, $distractors, true)
-            ) {
-                $distractors[] = $negatedLimited;
-            }
-            $variantIdx++;
-            if ($variantIdx > 12) {
-                $distractors[] = 'The document explicitly states the opposite is required in every scenario #' . count($distractors);
-            }
-        }
-
-        $options = array_slice($distractors, 0, 3);
-        array_unshift($options, $correctText);
-
-        return [
-            'type' => 'multiple_choice',
-            'prompt' => $prompt,
-            'skill' => $skill,
-            'points' => 1,
-            'options' => $options,
-            'correct_index' => 0,
-            'correct_indices' => [0],
-            'correct_answer' => $correctText,
-        ];
-    }
-
-    /**
-     * @param array<int, string> $allFacts
-     * @return array<string, mixed>
-     */
-    private function buildPdfIdentificationQuestion(string $fact, array $allFacts, int $seed): array
-    {
-        $parsed = $this->extractTermAndDefinition($fact);
-        if ($parsed !== null) {
-            $answer = trim($parsed['term'], " \t\n\r\0\x0B.:;");
-            $definition = rtrim($parsed['definition'], '. ');
-            $prompt = "Identify the term from the attached PDF described as: {$definition}.";
-            $skill = Str::limit($answer, 80);
-        } else {
-            // Pick a prominent capitalized noun phrase or technical term inside the PDF sentence
-            $answer = $this->extractProminentTermFromSentence($fact, $allFacts, $seed);
-            $masked = str_ireplace($answer, '_____', $fact);
-            $prompt = "Fill in the missing term from the attached PDF: \"{$masked}\"";
-            $skill = Str::limit($answer, 80);
-        }
-
-        return [
-            'type' => 'identification',
-            'prompt' => $prompt,
-            'skill' => $skill,
-            'points' => 1,
-            'options' => [$answer, $answer],
-            'correct_index' => 0,
-            'correct_indices' => [0],
-            'correct_answer' => $answer,
-        ];
-    }
-
-    /**
-     * @param array<int, string> $allFacts
-     * @return array<string, mixed>
-     */
-    private function buildPdfTrueFalseQuestion(string $fact, array $allFacts, int $itemIndex): array
-    {
-        $makeFalse = ($itemIndex % 2) === 1;
-        $statement = $makeFalse ? $this->createFactualNegation($fact, $allFacts, $itemIndex) : $fact;
-        $correctIndex = $makeFalse ? 1 : 0;
-
-        return [
-            'type' => 'true_false',
-            'prompt' => 'True or False (according to the attached PDF): ' . rtrim($statement, '. ') . '.',
-            'skill' => Str::limit($this->extractTermAndDefinition($fact)['term'] ?? 'PDF Verification', 80),
-            'points' => 1,
-            'options' => ['True', 'False'],
-            'correct_index' => $correctIndex,
-            'correct_indices' => [$correctIndex],
-            'correct_answer' => $correctIndex === 1 ? 'False' : 'True',
-        ];
-    }
-
-    /**
-     * @param array<int, string> $allFacts
-     * @return array<string, mixed>
-     */
-    private function buildPdfMultipleAnswerQuestion(string $fact, array $allFacts, int $seed): array
-    {
-        $trueOne = Str::limit($fact, 155);
-        $trueTwo = Str::limit($allFacts[($seed + 1) % count($allFacts)], 155);
-        if (strcasecmp($trueOne, $trueTwo) === 0) {
-            $trueTwo = 'Accurate details must align directly with the definitions stated in the document.';
-        }
-
-        $falseOne = Str::limit($this->createFactualNegation($fact, $allFacts, $seed), 155);
-        $falseTwo = Str::limit($this->createFactualNegation($allFacts[($seed + 2) % count($allFacts)], $allFacts, $seed + 1), 155);
-        if (strcasecmp($falseOne, $falseTwo) === 0) {
-            $falseTwo = 'None of the procedures described in the attached PDF apply under normal conditions.';
-        }
-
-        $options = [$trueOne, $trueTwo, $falseOne, $falseTwo];
-
-        return [
-            'type' => 'multiple_answer',
-            'prompt' => 'Select ALL statements that are directly supported by the attached PDF material.',
-            'skill' => Str::limit($this->extractTermAndDefinition($fact)['term'] ?? 'PDF Comprehension', 80),
-            'points' => 1,
-            'options' => $options,
-            'correct_index' => 0,
-            'correct_indices' => [0, 1],
-            'correct_answer' => $trueOne,
-        ];
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private function buildPdfEssayQuestion(string $fact, int $seed): array
-    {
-        $parsed = $this->extractTermAndDefinition($fact);
-        $focusLabel = $parsed !== null ? $parsed['term'] : 'this concept';
-
-        return [
-            'type' => 'essay',
-            'prompt' => $parsed !== null
-                ? "Using concepts from the attached PDF, explain {$focusLabel} and describe its significance."
-                : "Explain the following key concept presented in the attached PDF (#{$seed}): \"" . Str::limit($fact, 140) . '"',
-            'skill' => Str::limit($focusLabel, 80),
-            'points' => 5,
-            'options' => [$fact, 'Essay'],
-            'correct_index' => 0,
-            'correct_indices' => [0],
-            'correct_answer' => $fact,
-        ];
-    }
-
-    /**
-     * Parse "<Subject/Term> is/are/refers to/requires/defines/means/prevents/uses <Definition>".
-     *
-     * @return array{term: string, definition: string}|null
-     */
-    private function extractTermAndDefinition(string $sentence): ?array
-    {
-        $patterns = [
-            '/^([A-Z][A-Za-z0-9\s()\/\-]{2,65}?):\s+(.{15,})$/',
-            '/^(.{3,65}?)\s+(?:is defined as|refers to|is|are|means|requires that|requires|consists of|represents)\s+(.{15,})$/i',
-        ];
-
-        foreach ($patterns as $pattern) {
-            if (preg_match($pattern, trim($sentence), $m)) {
-                $term = trim($m[1], " \t\n\r\0\x0B\"'");
-                $def = trim($m[2], " \t\n\r\0\x0B");
-                if (strlen($term) >= 2 && count(explode(' ', $term)) <= 8 && strlen($def) >= 12) {
-                    return ['term' => $term, 'definition' => ucfirst($def)];
-                }
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * @param array<int, string> $allFacts
-     */
-    private function extractProminentTermFromSentence(string $sentence, array $allFacts, int $seed): string
-    {
-        if (preg_match('/\b([A-Z][a-zA-Z0-9]{2,}(?:\s+[A-Z][a-zA-Z0-9]{2,}){0,2})\b/', $sentence, $m)) {
-            $candidate = trim($m[1]);
-            if (! in_array(strtolower($candidate), ['the', 'this', 'that', 'when', 'based', 'according', 'which', 'what'], true)) {
-                return $candidate;
-            }
-        }
-
-        $words = preg_split('/\s+/', preg_replace('/[^A-Za-z0-9\s-]/', '', $sentence) ?? '') ?: [];
-        foreach ($words as $w) {
-            if (strlen($w) >= 6) {
-                return $w;
-            }
-        }
-
-        $parsed = $this->extractTermAndDefinition($allFacts[$seed % count($allFacts)]);
-        return $parsed['term'] ?? 'Key Concept';
-    }
-
-    /**
-     * Create a strictly false version of an actual PDF statement for True/False or MCQ distractors.
-     *
-     * @param array<int, string> $allFacts
-     */
-    private function createFactualNegation(string $fact, array $allFacts, int $seed): string
-    {
-        $replacements = [
-            '/\bis not\b/i' => 'is always',
-            '/\bis\b/i' => 'is never',
-            '/\bare not\b/i' => 'are always',
-            '/\bare\b/i' => 'are never',
-            '/\brequires\b/i' => 'prohibits',
-            '/\brequire\b/i' => 'eliminate the need for',
-            '/\bprevents\b/i' => 'introduces',
-            '/\bprevent\b/i' => 'increase',
-            '/\bmust\b/i' => 'should never',
-            '/\ballows\b/i' => 'blocks',
-            '/\benables\b/i' => 'disables',
-            '/\bincreases\b/i' => 'eliminates',
-            '/\breduces\b/i' => 'multiplies',
-            '/\bcan\b/i' => 'cannot',
-        ];
-
-        foreach ($replacements as $regex => $replacement) {
-            if (preg_match($regex, $fact)) {
-                $inverted = preg_replace($regex, $replacement, $fact, 1);
-                if (is_string($inverted) && $inverted !== $fact) {
-                    return $inverted;
-                }
-            }
-        }
-
-        return 'Contrary to the PDF, ' . lcfirst(rtrim($fact, '. ')) . ' is completely unnecessary.';
+        return $this->synthesizer()->stripDocumentMetaReferences($sanitized);
     }
 
     /**
@@ -1214,8 +987,8 @@ class LmsAiService
             if (! is_array($question)) {
                 continue;
             }
-            $prompt = $this->sanitizeAcademicText(trim(strip_tags((string) ($question['prompt'] ?? ''))));
-            if ($prompt === '') {
+            $prompt = $this->cleanQuestionText((string) ($question['prompt'] ?? ''));
+            if ($prompt === '' || $this->synthesizer()->hasResidualDocumentMeta($prompt)) {
                 continue;
             }
 
@@ -1226,18 +999,24 @@ class LmsAiService
                 $qType = $defaultType;
             }
 
-            $skill = $this->sanitizeAcademicText(trim(strip_tags((string) ($question['skill'] ?? $topic ?: 'Core Concept'))));
+            $rawSkill = $this->cleanQuestionText((string) ($question['skill'] ?? ''));
+            $fallbackSkill = ! $hasPdfUploaded && trim($topic) !== '' ? trim($topic) : 'Core Concept';
+            $skill = $this->synthesizer()->isGenericMetaSkill($rawSkill) ? $fallbackSkill : $rawSkill;
             $points = isset($question['points']) && is_numeric($question['points'])
                 ? max(1, min(100, (int) $question['points']))
                 : ($qType === 'essay' ? 5 : 1);
 
             if ($qType === 'true_false') {
+                $tfPrompt = $this->synthesizer()->stripTrueFalsePrefix($prompt);
+                if ($tfPrompt === '') {
+                    continue;
+                }
                 $rawAnswer = strtolower(trim((string) ($question['correct_answer'] ?? '')));
                 $cIdx = ($rawAnswer === 'false' || ((int) ($question['correct_index'] ?? 0)) === 1) ? 1 : 0;
                 $buckets[$qType][] = [
                     'type' => 'true_false',
-                    'prompt' => Str::limit($prompt, 500),
-                    'skill' => Str::limit($skill ?: 'Verification', 100),
+                    'prompt' => Str::limit($tfPrompt, 500),
+                    'skill' => Str::limit($skill ?: 'Core Concept', 100),
                     'points' => $points,
                     'options' => ['True', 'False'],
                     'correct_index' => $cIdx,
@@ -1249,14 +1028,14 @@ class LmsAiService
 
             if ($qType === 'identification') {
                 $rawOpts = is_array($question['options'] ?? null) ? $question['options'] : [];
-                $ans = $this->sanitizeAcademicText(trim(strip_tags((string) ($question['correct_answer'] ?? ($rawOpts[0] ?? '')))));
-                if ($ans === '') {
+                $ans = $this->cleanQuestionText((string) ($question['correct_answer'] ?? ($rawOpts[0] ?? '')));
+                if ($ans === '' || $this->synthesizer()->hasResidualDocumentMeta($ans)) {
                     continue;
                 }
                 $buckets[$qType][] = [
                     'type' => 'identification',
                     'prompt' => Str::limit($prompt, 500),
-                    'skill' => Str::limit($skill ?: 'Identification', 100),
+                    'skill' => Str::limit($skill ?: 'Core Concept', 100),
                     'points' => $points,
                     'options' => [$ans, $ans],
                     'correct_index' => 0,
@@ -1267,7 +1046,7 @@ class LmsAiService
             }
 
             if ($qType === 'essay') {
-                $rubric = $this->sanitizeAcademicText(trim(strip_tags((string) ($question['correct_answer'] ?? ''))));
+                $rubric = $this->cleanQuestionText((string) ($question['correct_answer'] ?? ''));
                 $buckets[$qType][] = [
                     'type' => 'essay',
                     'prompt' => Str::limit($prompt, 500),
@@ -1283,29 +1062,47 @@ class LmsAiService
 
             $rawOptions = is_array($question['options'] ?? null) ? $question['options'] : [];
             $options = [];
-            foreach ($rawOptions as $opt) {
-                $cleanedOpt = $this->sanitizeAcademicText(trim(strip_tags((string) $opt)));
-                if ($cleanedOpt !== '' && ! in_array($cleanedOpt, $options, true)) {
+            $indexMap = [];
+            foreach ($rawOptions as $origIdx => $opt) {
+                $cleanedOpt = $this->cleanQuestionText((string) $opt);
+                if (
+                    $cleanedOpt !== ''
+                    && ! $this->synthesizer()->hasResidualDocumentMeta($cleanedOpt)
+                    && ! in_array($cleanedOpt, $options, true)
+                ) {
+                    $indexMap[(int) $origIdx] = count($options);
                     $options[] = $cleanedOpt;
                 }
             }
-            while (count($options) < 4) {
-                $options[] = 'Option ' . chr(65 + count($options));
+            if (count($options) < 2) {
+                continue;
+            }
+            foreach (['None of the above', 'All of the above', 'Cannot be determined', 'Not applicable'] as $padOption) {
+                if (count($options) >= 4) {
+                    break;
+                }
+                if (! in_array($padOption, $options, true)) {
+                    $options[] = $padOption;
+                }
             }
             $options = array_slice($options, 0, 4);
 
-            $rawIndex = $question['correct_index'] ?? 0;
-            $correctIndex = is_numeric($rawIndex) ? (int) $rawIndex : 0;
+            $rawIndex = is_numeric($question['correct_index'] ?? null) ? (int) $question['correct_index'] : 0;
+            $correctIndex = $indexMap[$rawIndex] ?? 0;
             if ($correctIndex >= 4 || $correctIndex < 0) {
                 $correctIndex = 0;
             }
 
-            $correctIndices = is_array($question['correct_indices'] ?? null) && ! empty($question['correct_indices'])
-                ? array_values(array_unique(array_filter(
-                    array_map('intval', $question['correct_indices']),
-                    fn (int $idx) => $idx >= 0 && $idx < count($options)
-                )))
-                : [$correctIndex];
+            $correctIndices = [];
+            if (is_array($question['correct_indices'] ?? null) && ! empty($question['correct_indices'])) {
+                foreach ($question['correct_indices'] as $origIdx) {
+                    $mapped = $indexMap[(int) $origIdx] ?? null;
+                    if ($mapped !== null && $mapped >= 0 && $mapped < count($options)) {
+                        $correctIndices[] = $mapped;
+                    }
+                }
+                $correctIndices = array_values(array_unique($correctIndices));
+            }
             if ($correctIndices === []) {
                 $correctIndices = [$correctIndex];
             }
@@ -1314,7 +1111,7 @@ class LmsAiService
             $buckets[$qType][] = [
                 'type' => $qType,
                 'prompt' => Str::limit($prompt, 500),
-                'skill' => Str::limit($skill ?: 'Concept Check', 100),
+                'skill' => Str::limit($skill ?: 'Core Concept', 100),
                 'points' => $points,
                 'options' => $options,
                 'correct_index' => $qType === 'multiple_answer' ? $correctIndices[0] : $correctIndex,
@@ -1368,11 +1165,10 @@ class LmsAiService
                 if ($qType === 'true_false') {
                     $isFalse = ($i % 2) === 1;
                     $altWrong = $base['options'][($base['correct_index'] + 1) % count($base['options'])] ?? 'No validation is required.';
+                    $statementText = rtrim($isFalse ? $altWrong : $correctOpt, '. ');
                     $out[] = [
                         'type' => 'true_false',
-                        'prompt' => $isFalse
-                            ? "True or False: Regarding {$base['skill']}, {$altWrong}"
-                            : "True or False: Regarding {$base['skill']}, {$correctOpt}.",
+                        'prompt' => "{$base['skill']} involves: {$statementText}.",
                         'skill' => $base['skill'],
                         'points' => 1,
                         'options' => ['True', 'False'],
@@ -1515,6 +1311,13 @@ class LmsAiService
         $options = is_array($question['options'] ?? null) ? array_values($question['options']) : [];
         $correctIdx = (int) ($question['correct_index'] ?? 0);
         return trim((string) ($options[$correctIdx] ?? ($options[0] ?? '')));
+    }
+
+    private function geminiClient(string $key, int $timeoutSeconds): \Illuminate\Http\Client\PendingRequest
+    {
+        return Http::when(! $this->refs()->hasSystemCaBundle(), fn ($r) => $r->withoutVerifying())
+            ->withHeaders(['x-goog-api-key' => $key])
+            ->timeout($timeoutSeconds);
     }
 
     /** @return array<int, string> */

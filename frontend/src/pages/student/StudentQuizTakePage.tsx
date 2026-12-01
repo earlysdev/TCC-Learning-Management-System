@@ -344,7 +344,12 @@ export default function StudentQuizTakePage() {
         setResult(data.attempt);
         if (!data.attempt && data.quiz) {
           const limitMins = Number(data.quiz.time_limit_minutes) > 0 ? Number(data.quiz.time_limit_minutes) : 15;
-          setTimeLeft(limitMins * 60);
+          const limitSeconds = limitMins * 60;
+          const dueMs = data.quiz.due_at ? Date.parse(data.quiz.due_at) : Number.NaN;
+          const secondsUntilDue = !Number.isNaN(dueMs)
+            ? Math.max(1, Math.floor((dueMs - Date.now()) / 1000))
+            : limitSeconds;
+          setTimeLeft(Math.min(limitSeconds, secondsUntilDue));
         }
         if (data.attempt?.cheating_attempts_count) {
           setIntegrityIncidentCount(data.attempt.cheating_attempts_count);

@@ -214,4 +214,54 @@ class QuizDueDateAndTrashTest extends TestCase
         $restoreRes = $this->actingAs($this->teacher)->postJson("/api/teacher/quizzes/{$q2}/restore")->assertStatus(200);
         $this->assertSame('Quiz 3', $restoreRes->json('quiz.title'));
     }
+
+    public function test_grace_window_allows_started_attempt_within_60s_rejects_after_and_blocks_other_teacher_restore(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 1, 13, 50, 0, 'Asia/Manila'));
+        $dueIso = Carbon::create(2026, 12, 1, 14, 0, 0, 'Asia/Manila')->toIso8601String();
+
+        $quizId = $this->actingAs($this->teacher)->postJson('/api/teacher/quizzes', [
+            'title' => 'Grace Window Quiz',
+            'subject' => 'IT 101 • Computing',
+            'topic' => 'Security',
+            'due_at' => $dueIso,
+            'questions' => [['type' => 'true_false', 'prompt' => 'TLS encrypts transport traffic.', 'options' => ['True', 'False'], 'correct_index' => 0]],
+        ])->assertStatus(201)->json('quiz.id');
+
+        $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$quizId}/publish", [
+            'is_published' => true,
+            'due_at' => $dueIso,
+        ])->assertStatus(200);
+
+        $lateButStarted = User::factory()->create([
+            'role' => 'student',
+            'department' => 'CIT',
+            'grade' => '1st Year',
+            'section' => 'Block - 1A',
+            'status' => 'active',
+        ]);
+
+        // Both students open before due_at so live sessions exist with started_at < due_at
+        $this->actingAs($this->student)->getJson("/api/student/quizzes/{$quizId}")->assertStatus(200);
+        $this->actingAs($lateButStarted)->getJson("/api/student/quizzes/{$quizId}")->assertStatus(200);
+
+        // 30 seconds past due_at: active started session succeeds within 60s grace
+        Carbon::setTestNow(Carbon::create(2026, 12, 1, 14, 0, 30, 'Asia/Manila'));
+        $this->actingAs($this->student)->postJson("/api/student/quizzes/{$quizId}/submit", ['answers' => [0]])->assertStatus(201);
+
+        // 65 seconds past due_at: grace expired, even started session is rejected 403
+        Carbon::setTestNow(Carbon::create(2026, 12, 1, 14, 1, 5, 'Asia/Manila'));
+        $this->actingAs($lateButStarted)->postJson("/api/student/quizzes/{$quizId}/submit", ['answers' => [0]])->assertStatus(403);
+
+        // Soft delete and verify another teacher receives 403 on restore/force-delete
+        $otherTeacher = User::factory()->create([
+            'role' => 'teacher',
+            'department' => 'CIT',
+            'grade' => '1st Year',
+            'status' => 'active',
+        ]);
+        $this->actingAs($this->teacher)->deleteJson("/api/teacher/quizzes/{$quizId}")->assertStatus(200);
+        $this->actingAs($otherTeacher)->postJson("/api/teacher/quizzes/{$quizId}/restore")->assertStatus(403);
+        $this->actingAs($otherTeacher)->deleteJson("/api/teacher/quizzes/{$quizId}/force")->assertStatus(403);
+    }
 }

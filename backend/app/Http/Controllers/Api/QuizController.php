@@ -301,15 +301,16 @@ class QuizController extends Controller
         $targetCount = max(1, min(50, array_sum($typePlan)));
         $pdf = $this->extractPdfInput($request, $input);
 
-        // If quiz_id was sent without pdf_base64/text in request, hydrate from existing quiz's stored PDF bytes
-        if (! empty($input['quiz_id']) && empty($pdf['base64']) && empty($pdf['text'])) {
+        // Hydrate stored PDF binary bytes (and text if omitted) when generating from an existing quiz unless PDF was explicitly cleared
+        $pdfCleared = array_key_exists('pdf_name', $input) && empty($pdf['name']);
+        if (! empty($input['quiz_id']) && empty($pdf['base64']) && ! $pdfCleared) {
             $existingQuiz = Quiz::find((int) $input['quiz_id']);
             if ($existingQuiz && $existingQuiz->teacher_id === $request->user()->id) {
                 $pdf['name'] = $pdf['name'] ?: $existingQuiz->reference_pdf_name;
                 $pdf['text'] = $pdf['text'] ?: $existingQuiz->reference_pdf_text;
-                $pdf['base64'] = $pdf['base64'] ?: $existingQuiz->reference_pdf_data;
+                $pdf['base64'] = $existingQuiz->reference_pdf_data;
                 if (empty($pdf['text']) && ! empty($pdf['base64'])) {
-                    $decoded = @base64_decode((string) $pdf['base64'], true);
+                    $decoded = @base64_decode(preg_replace('/\s+/', '', (string) $pdf['base64']) ?? '', true);
                     if (is_string($decoded) && $decoded !== '') {
                         $pdf['text'] = $this->ai->extractTextFromPdfBinary($decoded) ?: null;
                     }

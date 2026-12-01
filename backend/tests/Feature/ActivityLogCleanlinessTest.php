@@ -125,5 +125,17 @@ class ActivityLogCleanlinessTest extends TestCase
 
         // Student cannot access admin activity logs
         $this->actingAs($this->student)->getJson('/api/activity-logs')->assertStatus(403);
+
+        // Search by clean title ("Quiz Created") and actor name ("Christian") works cleanly on server
+        $searchTitleRes = $this->actingAs($this->secretary)
+            ->getJson('/api/activity-logs?search=' . urlencode('Quiz Created'))
+            ->assertStatus(200);
+        $this->assertNotEmpty($searchTitleRes->json('data.data'));
+        $this->assertContains('Quiz Created', array_column($searchTitleRes->json('data.data'), 'title'));
+
+        $searchActorRes = $this->actingAs($this->secretary)
+            ->getJson('/api/activity-logs?search=' . urlencode('Christian'))
+            ->assertStatus(200);
+        $this->assertNotEmpty($searchActorRes->json('data.data'));
     }
 }
