@@ -143,6 +143,7 @@ export default function TeacherDashboard() {
   const [students, setStudents] = useState<User[]>([]);
   const [sections, setSections] = useState<SectionOption[]>([]);
   const [editingQuiz, setEditingQuiz] = useState<Quiz | null>(null);
+  const [editorInitialTab, setEditorInitialTab] = useState<'settings' | 'questions'>('settings');
   const [publishingQuiz, setPublishingQuiz] = useState<Quiz | null>(null);
   const [submissionsQuiz, setSubmissionsQuiz] = useState<Quiz | null>(null);
   const [draftingRemedial, setDraftingRemedial] = useState(false);
@@ -370,6 +371,7 @@ export default function TeacherDashboard() {
       setDueAtLocal('');
       setGenerateWithAi(false);
       setQuizzes((current) => [data.quiz, ...current.filter((quiz) => quiz.id !== data.quiz.id)]);
+      setEditorInitialTab('questions');
       setEditingQuiz(data.quiz);
       setQuizListView('active');
       void loadDashboard();
@@ -443,6 +445,7 @@ export default function TeacherDashboard() {
       setDueAtLocal('');
       setGenerateWithAi(false);
       setQuizzes((current) => [data.quiz, ...current.filter((quiz) => quiz.id !== data.quiz.id)]);
+      setEditorInitialTab('questions');
       setEditingQuiz(data.quiz);
       setQuizListView('active');
       void loadDashboard();
@@ -802,7 +805,10 @@ export default function TeacherDashboard() {
                     <Button 
                       variant="outline" 
                       size="sm"
-                      onClick={() => setEditingQuiz(quiz)}
+                      onClick={() => {
+                        setEditorInitialTab('settings');
+                        setEditingQuiz(quiz);
+                      }}
                     >
                       <Pencil size={14} /> Edit
                     </Button>
@@ -1375,7 +1381,10 @@ export default function TeacherDashboard() {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => setEditingQuiz(quiz)}
+                    onClick={() => {
+                      setEditorInitialTab('settings');
+                      setEditingQuiz(quiz);
+                    }}
                   >
                     <Pencil size={14} /> Edit
                   </Button>
@@ -1665,6 +1674,7 @@ export default function TeacherDashboard() {
         }),
       });
       setQuizzes((current) => [data.quiz, ...current.filter((q) => q.id !== data.quiz.id)]);
+      setEditorInitialTab('settings');
       setEditingQuiz(data.quiz);
       setNotice(`AI Remedial Quiz draft "${data.quiz.title}" created with a default 7-day due date. Adjust the deadline and review before publishing.`);
       showToast(`Drafted remedial quiz "${data.quiz.title}"!`, 'success');
@@ -1789,6 +1799,7 @@ export default function TeacherDashboard() {
         busy={busy}
         subjects={subjects}
         handledYearLevel={handledYearLevel}
+        initialTab={editorInitialTab}
         onClose={() => setEditingQuiz(null)}
         onSave={handleSaveQuiz}
       />

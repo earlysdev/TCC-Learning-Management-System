@@ -706,3 +706,258 @@ select option:checked,
 .spin-icon {
   animation: spin 1s linear infinite;
 }
+
+/* Organized Quiz Editor Modal Layout */
+.qm-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.4rem;
+  padding: 0.3rem;
+  background: rgba(26, 5, 9, 0.96);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: var(--radius-lg);
+}
+
+.qm-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 40px;
+  padding: 0.45rem 0.85rem;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.68);
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+  white-space: nowrap;
+}
+
+.qm-tab:hover:not(.active) {
+  background: rgba(255, 255, 255, 0.045);
+  color: #f8fafc;
+}
+
+.qm-tab.active {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.42);
+  color: var(--accent-gold-light, #fbbf24);
+}
+
+.qm-tab:focus-visible {
+  outline: 2px solid var(--accent-gold, #f59e0b);
+  outline-offset: 1px;
+}
+
+.qm-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.5rem;
+  border-radius: var(--radius-full);
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.qm-tab.active .qm-tab-badge {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+}
+
+.qm-card {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: var(--radius-lg);
+  padding: 1.1rem 1.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.qm-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.qm-section-title {
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: rgba(255, 255, 255, 0.58);
+  margin: 0;
+}
+
+.qm-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+
+.qm-grid-schedule {
+  display: grid;
+  grid-template-columns: minmax(235px, 1.08fr) minmax(225px, 1fr) minmax(350px, 1.45fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.qm-schedule-deadline {
+  min-width: 0;
+}
+
+.qm-grid-instructions {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 1.15rem;
+  align-items: stretch;
+}
+
+.qm-instructions-col,
+.qm-options-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  min-width: 0;
+}
+
+.qm-options-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  flex: 1;
+}
+
+.qm-option-card {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.72rem 0.9rem;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.025);
+  margin: 0;
+  flex: 1;
+}
+
+.qm-preset-row {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-wrap: nowrap;
+}
+
+.qm-preset-chip {
+  height: 24px;
+  padding: 0 0.48rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  border-radius: 4px;
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  color: rgba(255, 255, 255, 0.68);
+  flex: 1 1 0;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.qm-preset-chip.active {
+  border-color: rgba(245, 158, 11, 0.6);
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+}
+
+.qm-pdf-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.85rem;
+  padding: 0.9rem 1.05rem;
+  border-radius: var(--radius-lg);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.qm-pdf-meta {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.qm-pdf-name {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: #f8fafc;
+  word-break: break-word;
+  line-height: 1.35;
+}
+
+.qm-pdf-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.qm-question-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.qm-choices-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+@media (max-width: 920px) {
+  .qm-grid-3,
+  .qm-grid-schedule {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .qm-schedule-deadline {
+    grid-column: 1 / -1;
+  }
+  .qm-preset-row {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 720px) {
+  .qm-grid-instructions,
+  .qm-choices-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 600px) {
+  .qm-tabs {
+    grid-template-columns: 1fr;
+  }
+  .qm-grid-3,
+  .qm-grid-schedule {
+    grid-template-columns: 1fr;
+  }
+}

@@ -12,6 +12,8 @@ import {
   Sparkles,
   Upload,
   X,
+  SlidersHorizontal,
+  ListChecks,
 } from 'lucide-react';
 import type { Question, QuestionType, Quiz, Subject } from '../../lib/types';
 import { buildSubjectOptionsForYear, extractSubjectName, formatCourseLabel } from '../../lib/constants';
@@ -56,9 +58,12 @@ interface QuizEditorModalProps {
   busy?: boolean;
   subjects?: Subject[];
   handledYearLevel?: string | null;
+  initialTab?: 'settings' | 'questions';
   onClose: () => void;
   onSave: (quiz: QuizEditorValues) => string | void | Promise<string | void>;
 }
+
+type EditorTab = 'settings' | 'questions';
 
 const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
   multiple_choice: 'Multiple Choice',
@@ -195,25 +200,6 @@ function toStorageDraftPayload(values: QuizEditorValues): QuizEditorValues {
   };
 }
 
-const sectionCardStyle: React.CSSProperties = {
-  background: 'rgba(255, 255, 255, 0.025)',
-  border: '1px solid rgba(255, 255, 255, 0.08)',
-  borderRadius: 'var(--radius-lg, 10px)',
-  padding: '1.15rem',
-  display: 'flex',
-  flexDirection: 'column',
-  gap: '0.9rem',
-};
-
-const sectionTitleStyle: React.CSSProperties = {
-  fontSize: '0.75rem',
-  fontWeight: 700,
-  textTransform: 'uppercase',
-  letterSpacing: '0.06em',
-  color: 'rgba(255, 255, 255, 0.55)',
-  margin: 0,
-};
-
 const iconActionBtnStyle = (disabled = false, destructive = false): React.CSSProperties => ({
   width: '30px',
   height: '30px',
@@ -236,11 +222,13 @@ export default function QuizEditorModal({
   busy = false,
   subjects = [],
   handledYearLevel,
+  initialTab = 'settings',
   onClose,
   onSave,
 }: QuizEditorModalProps) {
   const { showToast } = useToastContext();
   const [draft, setDraft] = useState<QuizEditorValues | null>(null);
+  const [activeTab, setActiveTab] = useState<EditorTab>(initialTab);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
   const [aiGenerating, setAiGenerating] = useState(false);
@@ -251,9 +239,12 @@ export default function QuizEditorModal({
   const topAnchorRef = useRef<HTMLDivElement>(null);
   const bottomAnchorRef = useRef<HTMLDivElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
+  const settingsTabRef = useRef<HTMLButtonElement>(null);
+  const questionsTabRef = useRef<HTMLButtonElement>(null);
   const initialDraftJsonRef = useRef<string>('');
 
   useEffect(() => {
+    setActiveTab(initialTab);
     if (!quiz) {
       setDraft(null);
       setConfirmRemoveIdx(null);
@@ -285,7 +276,7 @@ export default function QuizEditorModal({
     setDraft(serverValues);
     setValidationError(null);
     setConfirmRemoveIdx(null);
-  }, [quiz, isOpen]);
+  }, [quiz, isOpen, initialTab]);
 
   useEffect(() => {
     if (!quiz || !draft || draft.id !== quiz.id) return;
@@ -716,6 +707,7 @@ export default function QuizEditorModal({
         setAiNotice(msg);
         showToast(msg, 'success');
         setGenerateModalOpen(false);
+        setActiveTab('questions');
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Could not generate quiz questions.';
@@ -724,6 +716,33 @@ export default function QuizEditorModal({
     } finally {
       setAiGenerating(false);
     }
+  };
+
+  const showErrorOnTab = (tab: EditorTab, message: string) => {
+    setActiveTab(tab);
+    setValidationError(message);
+    window.requestAnimationFrame(() => {
+      topAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
+  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, current: EditorTab) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') {
+      return;
+    }
+    event.preventDefault();
+    const nextTab: EditorTab =
+      event.key === 'Home'
+        ? 'settings'
+        : event.key === 'End'
+          ? 'questions'
+          : current === 'settings'
+            ? 'questions'
+            : 'settings';
+    setActiveTab(nextTab);
+    window.requestAnimationFrame(() => {
+      (nextTab === 'settings' ? settingsTabRef : questionsTabRef).current?.focus();
+    });
   };
 
   const submit = async () => {
@@ -735,7 +754,7 @@ export default function QuizEditorModal({
     const instructions = draft.instructions.trim();
 
     if (!subject || !topic) {
-      setValidationError('Please select a Course Code & Subject and enter a Topic / Unit before saving.');
+      showErrorOnTab('settings', 'Please select a Course Code & Subject and enter a Topic / Unit before saving.');
       return;
     }
     const currentDueLocal = toDateTimeLocalValue(draft.due_at);
@@ -744,17 +763,15 @@ export default function QuizEditorModal({
     const keepingPublishedDeadline = Boolean(quiz.is_published) && Boolean(originalDueLocal) && currentDueLocal === originalDueLocal;
 
     if (!dueAtIso) {
-      setValidationError('Due Date & Time is required before saving.');
-      topAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      showErrorOnTab('settings', 'Due Date & Time is required before saving.');
       return;
     }
     if (!keepingPublishedDeadline && !isDueDateInFuture(dueAtIso)) {
-      setValidationError('Due Date & Time must be in the future. Previous dates and past times cannot be selected.');
-      topAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      showErrorOnTab('settings', 'Due Date & Time must be in the future. Previous dates and past times cannot be selected.');
       return;
     }
     if (draft.questions.length === 0) {
-      setValidationError('A quiz requires at least one question.');
+      showErrorOnTab('questions', 'A quiz requires at least one question.');
       return;
     }
 
@@ -762,22 +779,22 @@ export default function QuizEditorModal({
       const q = draft.questions[i];
       const qNum = i + 1;
       if (!q.prompt.trim()) {
-        setValidationError(`Question ${qNum}: Please enter the question text.`);
+        showErrorOnTab('questions', `Question ${qNum}: Please enter the question text.`);
         return;
       }
       if (q.type === 'multiple_choice' || q.type === 'multiple_answer') {
         if (q.options.length < 2 || q.options.some((opt) => !opt.trim())) {
-          setValidationError(`Question ${qNum} (${QUESTION_TYPE_LABELS[q.type]}): Fill in all answer choices.`);
+          showErrorOnTab('questions', `Question ${qNum} (${QUESTION_TYPE_LABELS[q.type]}): Fill in all answer choices.`);
           return;
         }
         if (q.type === 'multiple_answer' && (!Array.isArray(q.correct_indices) || q.correct_indices.length === 0)) {
-          setValidationError(`Question ${qNum} (Multiple Answer): Select at least one correct choice.`);
+          showErrorOnTab('questions', `Question ${qNum} (Multiple Answer): Select at least one correct choice.`);
           return;
         }
       } else if (q.type === 'identification') {
         const expected = (q.correct_answer || q.options[0] || '').trim();
         if (!expected) {
-          setValidationError(`Question ${qNum} (Identification): Enter the expected correct answer.`);
+          showErrorOnTab('questions', `Question ${qNum} (Identification): Enter the expected correct answer.`);
           return;
         }
       }
@@ -874,6 +891,7 @@ export default function QuizEditorModal({
   };
 
   const totalPoints = draft.questions.reduce((sum, q) => sum + (q.points || 1), 0);
+  const canShuffleQuestions = draft.questions.length >= 3;
 
   return (
     <>
@@ -882,7 +900,7 @@ export default function QuizEditorModal({
       onClose={onClose}
       title={`Edit Quiz • ${draft.title || quiz.title}`}
       subtitle={formatCourseLabel(draft.subject)}
-      maxWidth="min(96vw, 960px)"
+      maxWidth="min(96vw, 1060px)"
       footer={
         <div
           style={{
@@ -921,11 +939,11 @@ export default function QuizEditorModal({
         </div>
       }
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.05rem' }}>
         <div
           ref={topAnchorRef}
           aria-hidden="true"
-          style={{ height: '1px', width: '1px', overflow: 'hidden', marginBottom: '-1.25rem', pointerEvents: 'none' }}
+          style={{ height: '1px', width: '1px', overflow: 'hidden', marginBottom: '-1.05rem', pointerEvents: 'none' }}
         />
 
         {validationError && (
@@ -966,6 +984,7 @@ export default function QuizEditorModal({
             <button
               type="button"
               onClick={() => setAiNotice(null)}
+              aria-label="Dismiss notice"
               style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0 }}
             >
               <X size={14} />
@@ -973,157 +992,262 @@ export default function QuizEditorModal({
           </div>
         )}
 
-        {/* 1. Basic Information */}
-        <section style={sectionCardStyle}>
-          <h3 style={sectionTitleStyle}>1. Basic Information</h3>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '1rem', alignItems: 'start' }}>
-            <label className="form-group" style={{ margin: 0 }}>
-              <span className="form-label">Quiz Title</span>
-              <input
-                className="form-input"
-                value={draft.title}
-                placeholder="e.g. Quiz 1, Midterm Examination"
-                onChange={(event) => setDraft({ ...draft, title: event.target.value })}
-              />
-            </label>
+        {/* Modal Section Switcher */}
+        <div role="tablist" aria-label="Quiz editor sections" className="qm-tabs">
+          <button
+            ref={settingsTabRef}
+            id="qm-tab-settings"
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'settings'}
+            aria-controls="qm-panel-settings"
+            tabIndex={activeTab === 'settings' ? 0 : -1}
+            className={`qm-tab ${activeTab === 'settings' ? 'active' : ''}`}
+            onClick={() => setActiveTab('settings')}
+            onKeyDown={(e) => handleTabKeyDown(e, 'settings')}
+          >
+            <SlidersHorizontal size={15} />
+            <span>Details &amp; Settings</span>
+          </button>
 
-            <div>
-              <Select
-                label="Course Code & Subject"
-                value={draft.subject}
-                onChange={handleCourseSelect}
-                style={{ margin: 0 }}
-                options={buildSubjectOptionsForYear(handledYearLevel, subjects || [], draft.subject)}
-              />
-            </div>
-
-            <label className="form-group" style={{ margin: 0 }}>
-              <span className="form-label">Topic / Unit</span>
-              <input
-                className="form-input"
-                value={draft.topic}
-                placeholder="e.g. Introduction to Computing"
-                onChange={(event) => setDraft({ ...draft, topic: event.target.value })}
-              />
-            </label>
-          </div>
-        </section>
-
-        {/* 2. Quiz Settings & 3. Instructions for Students */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1.25rem' }}>
-          {/* 2. Quiz Settings */}
-          <section style={sectionCardStyle}>
-            <h3 style={sectionTitleStyle}>2. Quiz Settings</h3>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1rem', alignItems: 'start' }}>
-              <Select
-                label="Quiz Type"
-                value={draft.quiz_type || 'formative'}
-                onChange={(val) => setDraft({ ...draft, quiz_type: val === 'summative' ? 'summative' : 'formative' })}
-                style={{ margin: 0 }}
-                options={[
-                  { value: 'formative', label: 'Formative • Live Monitoring' },
-                  { value: 'summative', label: 'Summative • Final Submission' },
-                ]}
-              />
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                <label className="form-group" style={{ margin: 0 }}>
-                  <span className="form-label">Time Limit (Minutes)</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={300}
-                    className="form-input"
-                    value={draft.time_limit_minutes ?? 15}
-                    onChange={(event) =>
-                      setDraft({
-                        ...draft,
-                        time_limit_minutes: Math.max(1, Math.min(300, Number(event.target.value) || 15)),
-                      })
-                    }
-                  />
-                </label>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', flexWrap: 'wrap' }}>
-                  {[10, 15, 30, 45, 60].map((mins) => {
-                    const active = draft.time_limit_minutes === mins;
-                    return (
-                      <button
-                        key={mins}
-                        type="button"
-                        onClick={() => setDraft({ ...draft, time_limit_minutes: mins })}
-                        style={{
-                          height: '22px',
-                          padding: '0 0.5rem',
-                          fontSize: '0.72rem',
-                          fontWeight: 600,
-                          borderRadius: '4px',
-                          cursor: 'pointer',
-                          border: active ? '1px solid rgba(245, 158, 11, 0.6)' : '1px solid rgba(255,255,255,0.1)',
-                          background: active ? 'rgba(245, 158, 11, 0.16)' : 'rgba(255,255,255,0.03)',
-                          color: active ? '#fbbf24' : 'rgba(255,255,255,0.65)',
-                        }}
-                      >
-                        {mins}m
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            <div style={{ paddingTop: '0.5rem', borderTop: '1px solid rgba(255, 255, 255, 0.06)' }}>
-              <DueDateField
-                id="edit-quiz-due-at"
-                value={toDateTimeLocalValue(draft.due_at)}
-                onChange={(nextLocal) => setDraft({ ...draft, due_at: fromDateTimeLocalValue(nextLocal) })}
-                allowUnchangedPast={
-                  Boolean(quiz.is_published)
-                  && Boolean(quiz.due_at)
-                  && toDateTimeLocalValue(draft.due_at) === toDateTimeLocalValue(quiz.due_at)
-                }
-                helperText="Quiz closes automatically for students when this deadline arrives."
-                emptyHint="Required: set a future closing date and time before saving."
-              />
-            </div>
-          </section>
-
-          {/* 3. Instructions for Students */}
-          <section style={sectionCardStyle}>
-            <h3 style={sectionTitleStyle}>3. Instructions for Students</h3>
-            <label className="form-group" style={{ margin: 0, flex: 1 }}>
-              <textarea
-                className="form-input"
-                rows={3}
-                value={draft.instructions}
-                placeholder="Enter instructions for students taking this assessment..."
-                onChange={(event) => setDraft({ ...draft, instructions: event.target.value })}
-                style={{ minHeight: '78px', lineHeight: 1.5, resize: 'vertical' }}
-              />
-            </label>
-          </section>
+          <button
+            ref={questionsTabRef}
+            id="qm-tab-questions"
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'questions'}
+            aria-controls="qm-panel-questions"
+            tabIndex={activeTab === 'questions' ? 0 : -1}
+            className={`qm-tab ${activeTab === 'questions' ? 'active' : ''}`}
+            onClick={() => setActiveTab('questions')}
+            onKeyDown={(e) => handleTabKeyDown(e, 'questions')}
+          >
+            <ListChecks size={15} />
+            <span>Questions &amp; Answer Key</span>
+            <span className="qm-tab-badge">
+              {draft.questions.length} Q · {totalPoints} pts
+            </span>
+          </button>
         </div>
 
-        {/* 4. AI Question Generation & 5. Quiz Options */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1.25rem' }}>
-          {/* 4. Quiz Generation & PDF Reference */}
-          <section style={sectionCardStyle}>
-            <h3 style={sectionTitleStyle}>4. Question Generator &amp; PDF Material</h3>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', minWidth: 0, flex: '1 1 180px' }}>
-                <FileText size={16} style={{ color: 'rgba(255, 255, 255, 0.6)', flexShrink: 0 }} />
+        {/* Tab 1: Quiz Details & Settings */}
+        {activeTab === 'settings' && (
+          <div
+            id="qm-panel-settings"
+            role="tabpanel"
+            aria-labelledby="qm-tab-settings"
+            style={{ display: 'flex', flexDirection: 'column', gap: '1.05rem' }}
+          >
+            {/* Basic Information */}
+            <section className="qm-card">
+              <div className="qm-card-header">
+                <h3 className="qm-section-title">Basic Information</h3>
+              </div>
+              <div className="qm-grid-3">
+                <label className="form-group" style={{ margin: 0 }}>
+                  <span className="form-label">Quiz Title</span>
+                  <input
+                    className="form-input"
+                    value={draft.title}
+                    placeholder="e.g. Quiz 1, Midterm Examination"
+                    onChange={(event) => setDraft({ ...draft, title: event.target.value })}
+                  />
+                </label>
+
+                <div>
+                  <Select
+                    label="Course Code & Subject"
+                    value={draft.subject}
+                    onChange={handleCourseSelect}
+                    style={{ margin: 0 }}
+                    options={buildSubjectOptionsForYear(handledYearLevel, subjects || [], draft.subject)}
+                  />
+                </div>
+
+                <label className="form-group" style={{ margin: 0 }}>
+                  <span className="form-label">Topic / Unit</span>
+                  <input
+                    className="form-input"
+                    value={draft.topic}
+                    placeholder="e.g. Introduction to Computing"
+                    onChange={(event) => setDraft({ ...draft, topic: event.target.value })}
+                  />
+                </label>
+              </div>
+            </section>
+
+            {/* Assessment Schedule & Format */}
+            <section className="qm-card">
+              <div className="qm-card-header">
+                <h3 className="qm-section-title">Schedule &amp; Timing</h3>
+              </div>
+              <div className="qm-grid-schedule">
+                <Select
+                  label="Quiz Type"
+                  value={draft.quiz_type || 'formative'}
+                  onChange={(val) => setDraft({ ...draft, quiz_type: val === 'summative' ? 'summative' : 'formative' })}
+                  style={{ margin: 0 }}
+                  options={[
+                    { value: 'formative', label: 'Formative • Live Monitoring' },
+                    { value: 'summative', label: 'Summative • Final Submission' },
+                  ]}
+                />
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', minWidth: 0 }}>
+                  <label className="form-group" style={{ margin: 0 }}>
+                    <span className="form-label">Time Limit (Minutes)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={300}
+                      className="form-input"
+                      value={draft.time_limit_minutes ?? 15}
+                      onChange={(event) =>
+                        setDraft({
+                          ...draft,
+                          time_limit_minutes: Math.max(1, Math.min(300, Number(event.target.value) || 15)),
+                        })
+                      }
+                    />
+                  </label>
+                  <div className="qm-preset-row">
+                    {[10, 15, 30, 45, 60].map((mins) => {
+                      const active = draft.time_limit_minutes === mins;
+                      return (
+                        <button
+                          key={mins}
+                          type="button"
+                          onClick={() => setDraft({ ...draft, time_limit_minutes: mins })}
+                          className={`qm-preset-chip ${active ? 'active' : ''}`}
+                        >
+                          {mins}m
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="qm-schedule-deadline">
+                  <DueDateField
+                    id="edit-quiz-due-at"
+                    value={toDateTimeLocalValue(draft.due_at)}
+                    onChange={(nextLocal) => setDraft({ ...draft, due_at: fromDateTimeLocalValue(nextLocal) })}
+                    allowUnchangedPast={
+                      Boolean(quiz.is_published)
+                      && Boolean(quiz.due_at)
+                      && toDateTimeLocalValue(draft.due_at) === toDateTimeLocalValue(quiz.due_at)
+                    }
+                    helperText="Quiz closes automatically for students when this deadline arrives."
+                    emptyHint="Required: set a future closing date and time before saving."
+                  />
+                </div>
+              </div>
+            </section>
+
+            {/* Instructions & Quiz Behavior (Balanced 2-Column Row) */}
+            <section className="qm-card">
+              <div className="qm-grid-instructions">
+                <div className="qm-instructions-col">
+                  <div className="qm-card-header">
+                    <h3 className="qm-section-title">Instructions for Students</h3>
+                    <span style={{ fontSize: '0.73rem', color: 'rgba(255, 255, 255, 0.45)' }}>Optional</span>
+                  </div>
+                  <textarea
+                    aria-label="Instructions for Students"
+                    className="form-input"
+                    rows={4}
+                    value={draft.instructions}
+                    placeholder="Enter instructions for students taking this assessment..."
+                    onChange={(event) => setDraft({ ...draft, instructions: event.target.value })}
+                    style={{ flex: 1, minHeight: '132px', lineHeight: 1.5, resize: 'vertical' }}
+                  />
+                </div>
+
+                <div className="qm-options-col">
+                  <div className="qm-card-header">
+                    <h3 className="qm-section-title">Quiz Options</h3>
+                  </div>
+                  <div className="qm-options-stack">
+                    <label className="qm-option-card" style={{ cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={draft.allow_review}
+                        onChange={(event) => setDraft({ ...draft, allow_review: event.target.checked })}
+                        style={{ accentColor: 'var(--accent-gold, #f59e0b)', width: '16px', height: '16px', flexShrink: 0 }}
+                      />
+                      <div>
+                        <div style={{ fontSize: '0.86rem', fontWeight: 600, color: '#f8fafc' }}>Allow Answer Review</div>
+                        <div style={{ fontSize: '0.74rem', color: 'rgba(255, 255, 255, 0.55)', marginTop: '0.1rem' }}>
+                          Show answer key after submission
+                        </div>
+                      </div>
+                    </label>
+
+                    <label
+                      className="qm-option-card"
+                      style={{
+                        cursor: canShuffleQuestions ? 'pointer' : 'not-allowed',
+                        opacity: canShuffleQuestions ? 1 : 0.6,
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={!canShuffleQuestions}
+                        checked={canShuffleQuestions && Boolean(draft.shuffle_questions)}
+                        onChange={(event) => setDraft({ ...draft, shuffle_questions: event.target.checked })}
+                        style={{ accentColor: 'var(--accent-gold, #f59e0b)', width: '16px', height: '16px', flexShrink: 0 }}
+                      />
+                      <div>
+                        <div style={{ fontSize: '0.86rem', fontWeight: 600, color: '#f8fafc' }}>Shuffle Questions</div>
+                        <div style={{ fontSize: '0.74rem', color: 'rgba(255, 255, 255, 0.55)', marginTop: '0.1rem' }}>
+                          {canShuffleQuestions
+                            ? 'Randomize question order per student'
+                            : 'Requires at least 3 questions to enable'}
+                        </div>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* Tab 2: Questions & Answer Key */}
+        {activeTab === 'questions' && (
+          <div
+            id="qm-panel-questions"
+            role="tabpanel"
+            aria-labelledby="qm-tab-questions"
+            style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}
+          >
+            {/* PDF Material & Question Generator */}
+            <section className="qm-pdf-strip" aria-label="PDF Material and Question Generator">
+              <div className="qm-pdf-meta">
+                <FileText
+                  size={17}
+                  style={{
+                    color: draft.reference_pdf_name ? '#fbbf24' : 'rgba(255, 255, 255, 0.55)',
+                    flexShrink: 0,
+                    marginTop: '2px',
+                  }}
+                />
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: '0.86rem', fontWeight: 600, color: '#f8fafc', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <div
+                    className="qm-pdf-name"
+                    title={draft.reference_pdf_name || 'Topic or PDF Question Source'}
+                  >
                     {draft.reference_pdf_name ? draft.reference_pdf_name : 'Topic or PDF Source'}
                   </div>
-                  <div style={{ fontSize: '0.75rem', color: 'rgba(255, 255, 255, 0.55)' }}>
+                  <div style={{ fontSize: '0.75rem', color: 'rgba(255, 255, 255, 0.56)', marginTop: '0.15rem' }}>
                     {draft.reference_pdf_name
-                      ? 'Questions generate strictly from inside this PDF'
-                      : 'Choose Multiple Choice, Identification, or True/False'}
+                      ? 'Questions generate strictly from inside this PDF material.'
+                      : 'Attach a PDF lesson or generate questions across Multiple Choice, Identification, True/False, Multiple Answer, or Essay.'}
                   </div>
                 </div>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+              <div className="qm-pdf-actions">
                 <input
                   ref={pdfInputRef}
                   type="file"
@@ -1135,6 +1259,7 @@ export default function QuizEditorModal({
                   <button
                     type="button"
                     title="Remove attached PDF"
+                    aria-label="Remove attached PDF"
                     onClick={() => {
                       setDraft({
                         ...draft,
@@ -1170,194 +1295,120 @@ export default function QuizEditorModal({
                   {aiGenerating ? 'Generating...' : 'Generate Questions'}
                 </Button>
               </div>
-            </div>
-          </section>
+            </section>
 
-          {/* 5. Quiz Options */}
-          <section style={sectionCardStyle}>
-            <h3 style={sectionTitleStyle}>5. Quiz Options</h3>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.75rem' }}>
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '0.65rem',
-                  padding: '0.65rem 0.85rem',
-                  borderRadius: 'var(--radius-md)',
-                  border: '1px solid rgba(255, 255, 255, 0.08)',
-                  background: 'rgba(255, 255, 255, 0.02)',
-                  cursor: 'pointer',
-                  margin: 0,
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={draft.allow_review}
-                  onChange={(event) => setDraft({ ...draft, allow_review: event.target.checked })}
-                  style={{ accentColor: 'var(--accent-gold, #f59e0b)', width: '16px', height: '16px', flexShrink: 0 }}
-                />
-                <div>
-                  <div style={{ fontSize: '0.85rem', fontWeight: 600, color: '#f8fafc' }}>Allow Answer Review</div>
-                  <div style={{ fontSize: '0.74rem', color: 'rgba(255, 255, 255, 0.55)' }}>
-                    Show answer key after submission
-                  </div>
+            {/* Questions & Answer Key Toolbar + Cards */}
+            <section style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+              <div className="qm-question-toolbar">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                  <h3 style={{ color: '#f8fafc', margin: 0, fontSize: '0.98rem', fontWeight: 700 }}>
+                    Questions &amp; Answer Key
+                  </h3>
+                  <span
+                    style={{
+                      fontSize: '0.75rem',
+                      background: 'rgba(255, 255, 255, 0.06)',
+                      color: 'rgba(255, 255, 255, 0.78)',
+                      padding: '0.15rem 0.55rem',
+                      borderRadius: '999px',
+                      fontWeight: 600,
+                      border: '1px solid rgba(255, 255, 255, 0.1)',
+                    }}
+                  >
+                    {draft.questions.length} {draft.questions.length === 1 ? 'question' : 'questions'} • {totalPoints} pts
+                  </span>
                 </div>
-              </label>
 
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '0.65rem',
-                  padding: '0.65rem 0.85rem',
-                  borderRadius: 'var(--radius-md)',
-                  border: '1px solid rgba(255, 255, 255, 0.08)',
-                  background: 'rgba(255, 255, 255, 0.02)',
-                  cursor: draft.questions.length >= 3 ? 'pointer' : 'not-allowed',
-                  opacity: draft.questions.length >= 3 ? 1 : 0.55,
-                  margin: 0,
-                }}
-              >
-                <input
-                  type="checkbox"
-                  disabled={draft.questions.length < 3}
-                  checked={draft.questions.length >= 3 && Boolean(draft.shuffle_questions)}
-                  onChange={(event) => setDraft({ ...draft, shuffle_questions: event.target.checked })}
-                  style={{ accentColor: 'var(--accent-gold, #f59e0b)', width: '16px', height: '16px', flexShrink: 0 }}
-                />
-                <div>
-                  <div style={{ fontSize: '0.85rem', fontWeight: 600, color: '#f8fafc' }}>Shuffle Questions</div>
-                  <div style={{ fontSize: '0.74rem', color: 'rgba(255, 255, 255, 0.55)' }}>
-                    Randomize order per student
+                <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <div
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.35rem',
+                      background: 'rgba(255,255,255,0.03)',
+                      padding: '0 0.55rem',
+                      height: '32px',
+                      borderRadius: 'var(--radius-md)',
+                      border: '1px solid rgba(255,255,255,0.1)',
+                    }}
+                  >
+                    <span style={{ fontSize: '0.76rem', color: 'rgba(255, 255, 255, 0.6)', fontWeight: 600 }}>Count:</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      aria-label="Total question count"
+                      value={draft.questions.length}
+                      onChange={(e) => {
+                        const parsed = parseInt(e.target.value, 10);
+                        if (!Number.isNaN(parsed)) {
+                          setQuestionCount(parsed);
+                        }
+                      }}
+                      style={{
+                        width: '42px',
+                        height: '22px',
+                        background: 'transparent',
+                        border: 'none',
+                        color: '#f8fafc',
+                        textAlign: 'center',
+                        fontWeight: 700,
+                        fontSize: '0.82rem',
+                        outline: 'none',
+                      }}
+                    />
                   </div>
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={randomizeAnswerChoices}
+                    title="Randomize answer choice positions (A, B, C, D) while keeping each correct answer"
+                  >
+                    <Shuffle size={13} /> Randomize Choices
+                  </Button>
+
+                  {canShuffleQuestions && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={shuffleQuestionsOrder}
+                      title="Shuffle question sequence"
+                    >
+                      <Shuffle size={13} /> Shuffle Order
+                    </Button>
+                  )}
+
+                  <select
+                    aria-label="New Question Type"
+                    value={newQuestionType}
+                    onChange={(e) => setNewQuestionType(e.target.value as QuestionType)}
+                    className="form-select"
+                    style={{ width: 'auto', height: '32px', padding: '0 1.8rem 0 0.65rem', fontSize: '0.78rem' }}
+                  >
+                    <option value="multiple_choice">Multiple Choice</option>
+                    <option value="identification">Identification</option>
+                    <option value="true_false">True or False</option>
+                    <option value="multiple_answer">Multiple Answer</option>
+                    <option value="essay">Essay</option>
+                  </select>
+
+                  <Button
+                    type="button"
+                    variant="accent"
+                    size="sm"
+                    onClick={() => {
+                      setDraft({ ...draft, questions: [...draft.questions, emptyQuestion(newQuestionType)] });
+                      setTimeout(scrollToBottom, 50);
+                    }}
+                    style={{ boxShadow: 'none' }}
+                  >
+                    <Plus size={14} /> Add Question
+                  </Button>
                 </div>
-              </label>
-            </div>
-          </section>
-        </div>
-
-        {/* 6. Questions & Answer Key */}
-        <section style={{ display: 'flex', flexDirection: 'column', gap: '1rem', paddingTop: '0.25rem' }}>
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: '0.75rem',
-              paddingBottom: '0.75rem',
-              borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-              <h3 style={{ color: '#f8fafc', margin: 0, fontSize: '1rem', fontWeight: 700 }}>
-                6. Questions &amp; Answer Key
-              </h3>
-              <span
-                style={{
-                  fontSize: '0.75rem',
-                  background: 'rgba(255, 255, 255, 0.06)',
-                  color: 'rgba(255, 255, 255, 0.75)',
-                  padding: '0.15rem 0.55rem',
-                  borderRadius: '999px',
-                  fontWeight: 600,
-                  border: '1px solid rgba(255, 255, 255, 0.1)',
-                }}
-              >
-                {draft.questions.length} {draft.questions.length === 1 ? 'question' : 'questions'} • {totalPoints} pts
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', flexWrap: 'wrap' }}>
-              <div
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.35rem',
-                  background: 'rgba(255,255,255,0.03)',
-                  padding: '0 0.55rem',
-                  height: '32px',
-                  borderRadius: 'var(--radius-md)',
-                  border: '1px solid rgba(255,255,255,0.1)',
-                }}
-              >
-                <span style={{ fontSize: '0.76rem', color: 'rgba(255, 255, 255, 0.6)', fontWeight: 600 }}>Count:</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={50}
-                  aria-label="Total question count"
-                  value={draft.questions.length}
-                  onChange={(e) => {
-                    const parsed = parseInt(e.target.value, 10);
-                    if (!Number.isNaN(parsed)) {
-                      setQuestionCount(parsed);
-                    }
-                  }}
-                  style={{
-                    width: '42px',
-                    height: '22px',
-                    background: 'transparent',
-                    border: 'none',
-                    color: '#f8fafc',
-                    textAlign: 'center',
-                    fontWeight: 700,
-                    fontSize: '0.82rem',
-                    outline: 'none',
-                  }}
-                />
               </div>
-
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={randomizeAnswerChoices}
-                title="Randomize answer choice positions (A, B, C, D) while keeping each correct answer"
-              >
-                <Shuffle size={13} /> Randomize Choices
-              </Button>
-
-              {draft.questions.length >= 3 && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={shuffleQuestionsOrder}
-                  title="Shuffle question sequence"
-                >
-                  <Shuffle size={13} /> Shuffle Order
-                </Button>
-              )}
-
-              <select
-                aria-label="New Question Type"
-                value={newQuestionType}
-                onChange={(e) => setNewQuestionType(e.target.value as QuestionType)}
-                className="form-select"
-                style={{ width: 'auto', height: '32px', padding: '0 1.8rem 0 0.65rem', fontSize: '0.78rem' }}
-              >
-                <option value="multiple_choice">Multiple Choice</option>
-                <option value="identification">Identification</option>
-                <option value="true_false">True or False</option>
-                <option value="multiple_answer">Multiple Answer</option>
-                <option value="essay">Essay</option>
-              </select>
-
-              <Button
-                type="button"
-                variant="accent"
-                size="sm"
-                onClick={() => {
-                  setDraft({ ...draft, questions: [...draft.questions, emptyQuestion(newQuestionType)] });
-                  setTimeout(scrollToBottom, 50);
-                }}
-                style={{ boxShadow: 'none' }}
-              >
-                <Plus size={14} /> Add Question
-              </Button>
-            </div>
-          </div>
 
           {/* Individual Question Cards */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
@@ -1579,111 +1630,131 @@ export default function QuizEditorModal({
                   </div>
 
                   {/* Answer Choices by Question Type */}
-                  {qType === 'multiple_choice' && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'rgba(255, 255, 255, 0.6)' }}>
-                          Answer Choices • Select one correct option
-                        </span>
-                        {question.options.length < 6 && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => addOptionChoice(questionIndex)}
-                            style={{ height: '26px', padding: '0 0.55rem', fontSize: '0.73rem' }}
-                          >
-                            <Plus size={12} /> Add Choice ({question.options.length}/6)
-                          </Button>
-                        )}
-                      </div>
-
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '0.6rem' }}>
-                        {question.options.map((option, optionIndex) => {
-                          const isCorrect = question.correct_index === optionIndex;
-                          const letter = String.fromCharCode(65 + optionIndex);
-                          return (
-                            <div
-                              key={optionIndex}
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '0.5rem',
-                                padding: '0.45rem 0.65rem',
-                                borderRadius: 'var(--radius-md)',
-                                border: isCorrect
-                                  ? '1px solid rgba(129, 199, 132, 0.5)'
-                                  : '1px solid rgba(255, 255, 255, 0.08)',
-                                background: isCorrect ? 'rgba(46, 125, 50, 0.12)' : 'rgba(255, 255, 255, 0.02)',
-                              }}
+                  {(qType === 'multiple_choice' || qType === 'multiple_answer') && (() => {
+                    const isMultiAnswer = qType === 'multiple_answer';
+                    const checkedIndices =
+                      Array.isArray(question.correct_indices) && question.correct_indices.length > 0
+                        ? question.correct_indices
+                        : [question.correct_index || 0];
+                    return (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem' }}>
+                          <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'rgba(255, 255, 255, 0.6)' }}>
+                            {isMultiAnswer
+                              ? `Answer Choices • Check all correct options (${checkedIndices.length} selected)`
+                              : 'Answer Choices • Select one correct option'}
+                          </span>
+                          {question.options.length < 6 && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => addOptionChoice(questionIndex)}
+                              style={{ height: '26px', padding: '0 0.55rem', fontSize: '0.73rem' }}
                             >
-                              <input
-                                type="radio"
-                                name={`correct-${questionIndex}`}
-                                checked={isCorrect}
-                                title={`Mark Option ${letter} as correct`}
-                                onChange={() =>
-                                  updateQuestion(questionIndex, {
-                                    correct_index: optionIndex,
-                                    correct_indices: [optionIndex],
-                                  })
-                                }
-                                style={{ accentColor: 'var(--success)', cursor: 'pointer', width: '15px', height: '15px', flexShrink: 0 }}
-                              />
-                              <span
+                              <Plus size={12} /> Add Choice ({question.options.length}/6)
+                            </Button>
+                          )}
+                        </div>
+
+                        <div className="qm-choices-grid">
+                          {question.options.map((option, optionIndex) => {
+                            const isCorrect = isMultiAnswer
+                              ? checkedIndices.includes(optionIndex)
+                              : question.correct_index === optionIndex;
+                            const letter = String.fromCharCode(65 + optionIndex);
+                            return (
+                              <div
+                                key={optionIndex}
                                 style={{
-                                  fontSize: '0.78rem',
-                                  fontWeight: 700,
-                                  color: isCorrect ? '#a5d6a7' : 'rgba(255, 255, 255, 0.6)',
-                                  minWidth: '18px',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '0.5rem',
+                                  padding: '0.45rem 0.65rem',
+                                  borderRadius: 'var(--radius-md)',
+                                  border: isCorrect
+                                    ? '1px solid rgba(129, 199, 132, 0.5)'
+                                    : '1px solid rgba(255, 255, 255, 0.08)',
+                                  background: isCorrect ? 'rgba(46, 125, 50, 0.12)' : 'rgba(255, 255, 255, 0.02)',
                                 }}
                               >
-                                {letter}.
-                              </span>
-                              <input
-                                className="form-input"
-                                value={option}
-                                onChange={(event) => updateOption(questionIndex, optionIndex, event.target.value)}
-                                placeholder={`Option ${letter}`}
-                                aria-label={`Question ${questionIndex + 1}, option ${letter}`}
-                                style={{
-                                  height: '34px',
-                                  fontSize: '0.86rem',
-                                  padding: '0 0.65rem',
-                                  flex: 1,
-                                  background: 'rgba(18, 4, 7, 0.7)',
-                                }}
-                              />
-                              {question.options.length > 2 && (
-                                <button
-                                  type="button"
-                                  title="Remove choice"
-                                  onClick={() => removeOptionChoice(questionIndex, optionIndex)}
+                                <input
+                                  type={isMultiAnswer ? 'checkbox' : 'radio'}
+                                  name={isMultiAnswer ? undefined : `correct-${questionIndex}`}
+                                  checked={isCorrect}
+                                  title={
+                                    isMultiAnswer
+                                      ? `Toggle Option ${letter} as correct`
+                                      : `Mark Option ${letter} as correct`
+                                  }
+                                  onChange={() => {
+                                    if (isMultiAnswer) {
+                                      toggleMultipleAnswerIndex(questionIndex, optionIndex);
+                                    } else {
+                                      updateQuestion(questionIndex, {
+                                        correct_index: optionIndex,
+                                        correct_indices: [optionIndex],
+                                      });
+                                    }
+                                  }}
+                                  style={{ accentColor: 'var(--success)', cursor: 'pointer', width: '15px', height: '15px', flexShrink: 0 }}
+                                />
+                                <span
                                   style={{
-                                    background: 'transparent',
-                                    border: 'none',
-                                    color: 'rgba(255, 255, 255, 0.45)',
-                                    cursor: 'pointer',
-                                    padding: '0.15rem',
-                                    display: 'inline-flex',
+                                    fontSize: '0.78rem',
+                                    fontWeight: 700,
+                                    color: isCorrect ? '#a5d6a7' : 'rgba(255, 255, 255, 0.6)',
+                                    minWidth: '18px',
                                   }}
                                 >
-                                  <X size={13} />
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })}
+                                  {letter}.
+                                </span>
+                                <input
+                                  className="form-input"
+                                  value={option}
+                                  onChange={(event) => updateOption(questionIndex, optionIndex, event.target.value)}
+                                  placeholder={isMultiAnswer ? `Choice ${letter}` : `Option ${letter}`}
+                                  aria-label={`Question ${questionIndex + 1}, ${isMultiAnswer ? 'choice' : 'option'} ${letter}`}
+                                  style={{
+                                    height: '34px',
+                                    fontSize: '0.86rem',
+                                    padding: '0 0.65rem',
+                                    flex: 1,
+                                    minWidth: 0,
+                                    background: 'rgba(18, 4, 7, 0.7)',
+                                  }}
+                                />
+                                {question.options.length > 2 && (
+                                  <button
+                                    type="button"
+                                    title="Remove choice"
+                                    onClick={() => removeOptionChoice(questionIndex, optionIndex)}
+                                    style={{
+                                      background: 'transparent',
+                                      border: 'none',
+                                      color: 'rgba(255, 255, 255, 0.45)',
+                                      cursor: 'pointer',
+                                      padding: '0.15rem',
+                                      display: 'inline-flex',
+                                    }}
+                                  >
+                                    <X size={13} />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   {qType === 'true_false' && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
                       <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'rgba(255, 255, 255, 0.6)' }}>
                         Correct Answer
                       </span>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(120px, 200px))', gap: '0.6rem' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 210px))', gap: '0.6rem' }}>
                         {['True', 'False'].map((tfLabel, tfIndex) => {
                           const isCorrect = question.correct_index === tfIndex;
                           return (
@@ -1755,103 +1826,6 @@ export default function QuizEditorModal({
                     </div>
                   )}
 
-                  {qType === 'multiple_answer' && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'rgba(255, 255, 255, 0.6)' }}>
-                          Answer Choices • Check all correct options ({(question.correct_indices || [question.correct_index]).length} selected)
-                        </span>
-                        {question.options.length < 6 && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => addOptionChoice(questionIndex)}
-                            style={{ height: '26px', padding: '0 0.55rem', fontSize: '0.73rem' }}
-                          >
-                            <Plus size={12} /> Add Choice ({question.options.length}/6)
-                          </Button>
-                        )}
-                      </div>
-
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '0.6rem' }}>
-                        {question.options.map((option, optionIndex) => {
-                          const checkedIndices =
-                            Array.isArray(question.correct_indices) && question.correct_indices.length > 0
-                              ? question.correct_indices
-                              : [question.correct_index || 0];
-                          const isCorrect = checkedIndices.includes(optionIndex);
-                          const letter = String.fromCharCode(65 + optionIndex);
-                          return (
-                            <div
-                              key={optionIndex}
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '0.5rem',
-                                padding: '0.45rem 0.65rem',
-                                borderRadius: 'var(--radius-md)',
-                                border: isCorrect
-                                  ? '1px solid rgba(129, 199, 132, 0.5)'
-                                  : '1px solid rgba(255, 255, 255, 0.08)',
-                                background: isCorrect ? 'rgba(46, 125, 50, 0.12)' : 'rgba(255, 255, 255, 0.02)',
-                              }}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={isCorrect}
-                                title={`Toggle Option ${letter} as correct`}
-                                onChange={() => toggleMultipleAnswerIndex(questionIndex, optionIndex)}
-                                style={{ accentColor: 'var(--success)', cursor: 'pointer', width: '15px', height: '15px', flexShrink: 0 }}
-                              />
-                              <span
-                                style={{
-                                  fontSize: '0.78rem',
-                                  fontWeight: 700,
-                                  color: isCorrect ? '#a5d6a7' : 'rgba(255, 255, 255, 0.6)',
-                                  minWidth: '18px',
-                                }}
-                              >
-                                {letter}.
-                              </span>
-                              <input
-                                className="form-input"
-                                value={option}
-                                onChange={(event) => updateOption(questionIndex, optionIndex, event.target.value)}
-                                placeholder={`Choice ${letter}`}
-                                aria-label={`Question ${questionIndex + 1}, choice ${letter}`}
-                                style={{
-                                  height: '34px',
-                                  fontSize: '0.86rem',
-                                  padding: '0 0.65rem',
-                                  flex: 1,
-                                  background: 'rgba(18, 4, 7, 0.7)',
-                                }}
-                              />
-                              {question.options.length > 2 && (
-                                <button
-                                  type="button"
-                                  title="Remove choice"
-                                  onClick={() => removeOptionChoice(questionIndex, optionIndex)}
-                                  style={{
-                                    background: 'transparent',
-                                    border: 'none',
-                                    color: 'rgba(255, 255, 255, 0.45)',
-                                    cursor: 'pointer',
-                                    padding: '0.15rem',
-                                    display: 'inline-flex',
-                                  }}
-                                >
-                                  <X size={13} />
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
                   {qType === 'essay' && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem' }}>
@@ -1917,7 +1891,9 @@ export default function QuizEditorModal({
               </Button>
             )}
           </div>
-        </section>
+            </section>
+          </div>
+        )}
       </div>
     </Modal>
 
