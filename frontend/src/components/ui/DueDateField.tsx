@@ -93,11 +93,12 @@ export default function DueDateField({
         aria-invalid={showPastError}
         disabled={disabled}
         className={`form-input ${showPastError ? 'error' : ''}`}
+        style={{ colorScheme: 'dark' }}
       />
 
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
         {DUE_DATE_PRESETS.map((preset) => {
-          const presetVal = computePresetDueDateLocal(preset.key);
+          const presetVal = computePresetDueDateLocal(preset.key, referenceNowMs);
           const active = value === presetVal;
           return (
             <button
@@ -105,8 +106,11 @@ export default function DueDateField({
               type="button"
               disabled={disabled}
               onClick={() => {
-                refreshBounds();
-                onChange(computePresetDueDateLocal(preset.key));
+                const now = new Date();
+                const nowMs = now.getTime();
+                setMinLocal(getMinDueDateLocalValue(now));
+                setReferenceNowMs(nowMs);
+                onChange(computePresetDueDateLocal(preset.key, nowMs));
               }}
               style={{
                 height: '24px',

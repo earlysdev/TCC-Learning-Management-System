@@ -379,6 +379,16 @@ class QuizDueDateAndTrashTest extends TestCase
             'count' => 2,
         ])->assertStatus(422)->assertJsonValidationErrors(['due_at']);
 
+        // Exact current timestamp boundary (lte vs lt) must also be rejected
+        $nowExactIso = Carbon::create(2026, 12, 2, 10, 0, 0, 'Asia/Manila')->toIso8601String();
+        $this->actingAs($this->teacher)->postJson('/api/teacher/quizzes', [
+            'title' => 'Exact Now Quiz',
+            'subject' => 'IT 101 • Computing',
+            'topic' => 'Hardware',
+            'due_at' => $nowExactIso,
+            'count' => 2,
+        ])->assertStatus(422)->assertJsonValidationErrors(['due_at']);
+
         // 2. Generate & save (preview_only: false) with past date fails 422
         $this->actingAs($this->teacher)->postJson('/api/teacher/quizzes/generate', [
             'preview_only' => false,
@@ -406,22 +416,48 @@ class QuizDueDateAndTrashTest extends TestCase
             'due_at' => $yesterdayIso,
         ])->assertStatus(422)->assertJsonValidationErrors(['due_at']);
 
-        // Publishing cleanly with future due_at works; advancing clock past deadline blocks re-publishing without updating due_at
+        // Publish with valid future deadline first
         $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$quizId}/publish", [
             'is_published' => true,
             'due_at' => $futureIso,
         ])->assertStatus(200);
 
+        // Advancing clock past deadline:
+        Carbon::setTestNow(Carbon::create(2026, 12, 3, 8, 0, 0, 'Asia/Manila'));
+
+        // A published closed quiz can still fix a typo when keeping its existing due_at,
+        // while changing due_at to another past timestamp is rejected.
+        $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$quizId}", [
+            'title' => 'Future Deadline Quiz Typo Fixed',
+            'due_at' => $futureIso,
+        ])->assertStatus(200)->assertJsonPath('quiz.title', 'Future Deadline Quiz Typo Fixed');
+
+        $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$quizId}", [
+            'due_at' => $yesterdayIso,
+        ])->assertStatus(422)->assertJsonValidationErrors(['due_at']);
+
+        // Unpublish into draft: omitted or expired due_at cannot be saved on a draft or re-published
         $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$quizId}/publish", [
             'is_published' => false,
         ])->assertStatus(200);
 
-        Carbon::setTestNow(Carbon::create(2026, 12, 3, 8, 0, 0, 'Asia/Manila'));
+        $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$quizId}", [
+            'title' => 'Expired Draft Rename Should Fail',
+        ])->assertStatus(422)->assertJsonValidationErrors(['due_at']);
+
         $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$quizId}/publish", [
             'is_published' => true,
         ])->assertStatus(422)->assertJsonValidationErrors(['due_at']);
 
-        // Duplicating an expired quiz clears its past deadline so the draft requires a new future deadline
+        // Updating draft with a new future deadline succeeds
+        $nextWeekIso = Carbon::create(2026, 12, 10, 18, 0, 0, 'Asia/Manila')->toIso8601String();
+        $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$quizId}", [
+            'title' => 'Updated Draft With Future Deadline',
+            'due_at' => $nextWeekIso,
+        ])->assertStatus(200);
+
+        // Duplicating a quiz whose due_at is expired clears its past deadline
+        Quiz::whereKey($quizId)->update(['due_at' => Carbon::create(2026, 12, 2, 18, 0, 0, 'Asia/Manila')]);
         $dupExpired = $this->actingAs($this->teacher)
             ->postJson("/api/teacher/quizzes/{$quizId}/duplicate")
             ->assertStatus(201);

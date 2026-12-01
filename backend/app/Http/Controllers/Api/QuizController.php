@@ -672,6 +672,10 @@ class QuizController extends Controller
             allowUnchangedExisting: (bool) $quiz->is_published
         );
 
+        if (! $quiz->is_published) {
+            $this->assertEffectiveFutureDueAt($quiz, $input);
+        }
+
         DB::transaction(function () use ($request, $quiz, &$input): void {
             if (array_key_exists('title', $input)) {
                 $input['title'] = $this->resolveSequentialQuizTitle(
@@ -740,13 +744,8 @@ class QuizController extends Controller
             allowUnchangedExisting: false
         );
 
-        if ($publishingNow && $this->hasDueAndTrashColumns()) {
-            $effectiveDueAt = $input['due_at'] ?? $quiz->due_at;
-            if ($effectiveDueAt === null || $effectiveDueAt->lte(Carbon::now())) {
-                throw ValidationException::withMessages([
-                    'due_at' => ['Due Date & Time must be in the future. Previous dates and past times cannot be selected.'],
-                ]);
-            }
+        if ($publishingNow) {
+            $this->assertEffectiveFutureDueAt($quiz, $input);
         }
         
         $wasPublished = (bool) $quiz->is_published;
@@ -2388,6 +2387,25 @@ class QuizController extends Controller
             return;
         }
         unset($input['due_at']);
+    }
+
+    /**
+     * Ensure the quiz's resulting deadline (updated or carried over) is strictly in the future.
+     *
+     * @param array<string, mixed> $input
+     */
+    private function assertEffectiveFutureDueAt(Quiz $quiz, array $input): void
+    {
+        if (! $this->hasDueAndTrashColumns()) {
+            return;
+        }
+
+        $effectiveDueAt = $input['due_at'] ?? $quiz->due_at;
+        if ($effectiveDueAt === null || $effectiveDueAt->lte(Carbon::now())) {
+            throw ValidationException::withMessages([
+                'due_at' => ['Due Date & Time must be in the future. Previous dates and past times cannot be selected.'],
+            ]);
+        }
     }
 
     private function closedQuizMessage(Quiz $quiz): string

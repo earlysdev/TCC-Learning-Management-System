@@ -61,13 +61,16 @@ function formatDateTimeLocal(date: Date): string {
 /**
  * Computes a local YYYY-MM-DDTHH:mm deadline string for quick due-date preset pills.
  */
-export function computePresetDueDateLocal(preset: DueDatePresetKey): string {
-  const target = new Date();
+export function computePresetDueDateLocal(
+  preset: DueDatePresetKey,
+  referenceNowMs: number = Date.now(),
+): string {
+  const target = new Date(referenceNowMs);
   target.setSeconds(0, 0);
 
   if (preset === 'tonight') {
     target.setHours(23, 59, 0, 0);
-    if (target.getTime() <= Date.now()) {
+    if (target.getTime() <= referenceNowMs) {
       target.setDate(target.getDate() + 1);
     }
     return formatDateTimeLocal(target);
