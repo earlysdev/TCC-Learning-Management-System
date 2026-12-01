@@ -57,7 +57,7 @@ interface QuizEditorModalProps {
   subjects?: Subject[];
   handledYearLevel?: string | null;
   onClose: () => void;
-  onSave: (quiz: QuizEditorValues) => void;
+  onSave: (quiz: QuizEditorValues) => string | void | Promise<string | void>;
 }
 
 const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
@@ -726,7 +726,7 @@ export default function QuizEditorModal({
     }
   };
 
-  const submit = () => {
+  const submit = async () => {
     const rawTitle = draft.title.trim();
     const subject = formatCourseLabel(draft.subject.trim());
     const rawTopic = draft.topic.trim() || extractSubjectName(subject);
@@ -784,8 +784,7 @@ export default function QuizEditorModal({
     }
 
     setValidationError(null);
-    localStorage.removeItem(`tcc_quiz_draft_${draft.id}`);
-    onSave({
+    const saveError = await onSave({
       ...draft,
       title,
       subject,
@@ -860,6 +859,18 @@ export default function QuizEditorModal({
         };
       }),
     });
+
+    if (typeof saveError === 'string' && saveError.trim() !== '') {
+      setValidationError(saveError);
+      topAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+
+    try {
+      localStorage.removeItem(`tcc_quiz_draft_${draft.id}`);
+    } catch {
+      // Ignore storage removal errors
+    }
   };
 
   const totalPoints = draft.questions.reduce((sum, q) => sum + (q.points || 1), 0);

@@ -593,7 +593,7 @@ export default function TeacherDashboard() {
     }
   };
 
-  const handleSaveQuiz = async (draft: QuizEditorValues) => {
+  const handleSaveQuiz = async (draft: QuizEditorValues): Promise<string | void> => {
     setBusy(true);
     setError(null);
     try {
@@ -631,6 +631,7 @@ export default function TeacherDashboard() {
       const msg = err instanceof Error ? err.message : 'Could not save quiz changes';
       setError(msg);
       showToast(msg, 'error');
+      return msg;
     } finally {
       setBusy(false);
     }

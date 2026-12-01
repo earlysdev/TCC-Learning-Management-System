@@ -596,9 +596,9 @@ class PdfQuestionSynthesizer
             $variantIdx++;
             if ($variantIdx > 14) {
                 $fallbacks = [
-                    'Disables integrity checks and bypasses standard validation rules during processing.',
-                    'Stores unverified records in plain text without access restrictions.',
-                    'Eliminates recovery backups and skips error monitoring entirely.',
+                    'Applies only when every supporting condition and prerequisite is omitted.',
+                    'Reverses the standard relationship between the core components.',
+                    'Functions identically without requiring any validation or inputs.',
                 ];
                 $distractors[] = $fallbacks[count($distractors) % count($fallbacks)];
             }
@@ -848,21 +848,20 @@ class PdfQuestionSynthesizer
         array $parsedIndex,
         int $seed
     ): string {
-        // Strategy 1: Cross-concept subject swap (prefer same singular/plural number for natural grammar)
+        // Strategy 1: Cross-concept subject swap (strictly match singular/plural verb agreement)
         if ($parsed !== null) {
             $targetPlural = $this->isPluralVerb($parsed['verb']);
             $sameNumberSubjects = [];
-            $otherSubjects = [];
             foreach ($parsedIndex as $alt) {
-                if ($alt !== null && strcasecmp($alt['subject'], $parsed['subject']) !== 0) {
-                    if ($this->isPluralVerb($alt['verb']) === $targetPlural) {
-                        $sameNumberSubjects[] = $alt['subject'];
-                    } else {
-                        $otherSubjects[] = $alt['subject'];
-                    }
+                if (
+                    $alt !== null
+                    && strcasecmp($alt['subject'], $parsed['subject']) !== 0
+                    && $this->isPluralVerb($alt['verb']) === $targetPlural
+                ) {
+                    $sameNumberSubjects[] = $alt['subject'];
                 }
             }
-            $pool = array_values(array_unique($sameNumberSubjects !== [] ? $sameNumberSubjects : $otherSubjects));
+            $pool = array_values(array_unique($sameNumberSubjects));
             if ($pool !== []) {
                 $swapped = $pool[$seed % count($pool)];
                 $verbPart = $parsed['is_definition'] && $parsed['verb'] === 'is'
