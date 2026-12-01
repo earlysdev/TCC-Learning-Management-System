@@ -85,6 +85,30 @@ export function computePresetDueDateLocal(preset: DueDatePresetKey): string {
 }
 
 /**
+ * Returns the minimum selectable local datetime string (current local minute: YYYY-MM-DDTHH:mm)
+ * so native date/time pickers disable all previous calendar dates.
+ */
+export function getMinDueDateLocalValue(now: Date = new Date()): string {
+  const minDate = new Date(now.getTime());
+  minDate.setSeconds(0, 0);
+  return formatDateTimeLocal(minDate);
+}
+
+/**
+ * Checks whether an ISO or local datetime string resolves strictly in the future.
+ */
+export function isDueDateInFuture(
+  value: string | null | undefined,
+  referenceNowMs: number = Date.now(),
+): boolean {
+  if (!value) return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  const parsedMs = Date.parse(trimmed);
+  return Number.isFinite(parsedMs) && parsedMs > referenceNowMs;
+}
+
+/**
  * Normalizes a datetime ISO/UTC string into HTML <input type="datetime-local"> format
  * in the user's local timezone (YYYY-MM-DDTHH:mm).
  */

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, Clock3, Layers, Shuffle, UserRoundCheck, UsersRound } from 'lucide-react';
 import type { Quiz, User } from '../../lib/types';
-import { formatDueDateLabel, fromDateTimeLocalValue, toDateTimeLocalValue } from '../../lib/referenceUtils';
+import { formatDueDateLabel, fromDateTimeLocalValue, isDueDateInFuture, toDateTimeLocalValue } from '../../lib/referenceUtils';
 import Modal from '../../components/ui/Modal';
 import Button from '../../components/ui/Button';
 import DueDateField from '../../components/ui/DueDateField';
@@ -88,9 +88,9 @@ export default function PublishQuizModal({ quiz, isOpen, students, sections, han
   if (!quiz) return null;
 
   const dueAtIso = fromDateTimeLocalValue(dueAtLocal);
-  const isDueAtPast = Boolean(dueAtIso) && Number.isFinite(Date.parse(dueAtIso as string)) && Date.parse(dueAtIso as string) <= referenceNowMs;
+  const isDueAtPast = Boolean(dueAtIso) && !isDueDateInFuture(dueAtIso, referenceNowMs);
 
-  const canPublish = Boolean(dueAtIso) && (
+  const canPublish = Boolean(dueAtIso) && !isDueAtPast && (
     audienceType === 'all'
     || (audienceType === 'section' && sectionIds.length > 0)
     || (audienceType === 'individual' && studentIds.length > 0)
@@ -132,16 +132,24 @@ export default function PublishQuizModal({ quiz, isOpen, students, sections, han
             variant="accent"
             disabled={!canPublish || busy}
             isLoading={busy}
-            onClick={() => onPublish({
-              type: audienceType,
-              section_ids: sectionIds,
-              student_ids: studentIds,
-              time_limit_minutes: Math.max(1, Math.min(300, timeLimitMinutes || 15)),
-              due_at: dueAtIso,
-              shuffle_questions: canShuffle ? shuffleQuestions : false,
-              quiz_type: quizType,
-              allow_review: allowReview,
-            })}
+            onClick={() => {
+              const latestNow = Date.now();
+              if (!dueAtIso || !isDueDateInFuture(dueAtIso, latestNow)) {
+                setReferenceNowMs(latestNow);
+                showToast('Due Date & Time must be in the future.', 'warning');
+                return;
+              }
+              onPublish({
+                type: audienceType,
+                section_ids: sectionIds,
+                student_ids: studentIds,
+                time_limit_minutes: Math.max(1, Math.min(300, timeLimitMinutes || 15)),
+                due_at: dueAtIso,
+                shuffle_questions: canShuffle ? shuffleQuestions : false,
+                quiz_type: quizType,
+                allow_review: allowReview,
+              });
+            }}
           >
             Publish to {audienceSummary}
           </Button>
@@ -336,12 +344,8 @@ export default function PublishQuizModal({ quiz, isOpen, students, sections, han
               setReferenceNowMs(Date.now());
             }}
             helperText="When the exact due date and time arrives, this quiz closes automatically for students who have not started yet."
-            warningText={
-              isDueAtPast
-                ? 'Warning: this deadline has already passed. Update it to a future date and time so students can take the quiz.'
-                : undefined
-            }
-            emptyHint="Required: select a closing date and time before publishing this quiz."
+            pastErrorText="Previous dates and past times cannot be published. Choose a future deadline."
+            emptyHint="Required: select a future closing date and time before publishing this quiz."
             disabled={busy}
           />
         </div>

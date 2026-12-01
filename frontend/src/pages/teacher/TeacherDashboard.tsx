@@ -18,6 +18,7 @@ import {
   computePresetDueDateLocal,
   formatDueDateLabel,
   fromDateTimeLocalValue,
+  isDueDateInFuture,
   isQuizPastDueClient,
 } from '../../lib/referenceUtils';
 import {
@@ -312,8 +313,10 @@ export default function TeacherDashboard() {
     setNotice(null);
 
     const dueAtIso = fromDateTimeLocalValue(dueAtLocal);
-    if (!dueAtIso) {
-      const msg = 'Due Date & Time is required before creating a quiz.';
+    if (!dueAtIso || !isDueDateInFuture(dueAtIso)) {
+      const msg = !dueAtIso
+        ? 'Due Date & Time is required before creating a quiz.'
+        : 'Due Date & Time must be in the future. Previous dates and past times cannot be selected.';
       setError(msg);
       showToast(msg, 'warning');
       document.getElementById('create-quiz-due-at')?.focus();
@@ -395,8 +398,10 @@ export default function TeacherDashboard() {
       const cleanTitle = quizTitle.trim();
       const activePdf = payload.pdfPayload ?? uploadedPdf;
       const dueAtIso = fromDateTimeLocalValue(dueAtLocal);
-      if (!dueAtIso) {
-        const msg = 'Due Date & Time is required before generating this quiz.';
+      if (!dueAtIso || !isDueDateInFuture(dueAtIso)) {
+        const msg = !dueAtIso
+          ? 'Due Date & Time is required before generating this quiz.'
+          : 'Due Date & Time must be in the future. Previous dates and past times cannot be selected.';
         setGenerateModalError(msg);
         showToast(msg, 'warning');
         return;

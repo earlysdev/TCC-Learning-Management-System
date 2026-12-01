@@ -1,8 +1,11 @@
+import { useState } from 'react';
 import { Calendar } from 'lucide-react';
 import {
   computePresetDueDateLocal,
   DUE_DATE_PRESETS,
   fromDateTimeLocalValue,
+  getMinDueDateLocalValue,
+  isDueDateInFuture,
 } from '../../lib/referenceUtils';
 
 interface DueDateFieldProps {
@@ -11,25 +14,51 @@ interface DueDateFieldProps {
   onChange: (nextLocalValue: string) => void;
   helperText?: string;
   emptyHint?: string;
-  warningText?: string;
+  pastErrorText?: string;
+  allowUnchangedPast?: boolean;
   disabled?: boolean;
 }
 
 /**
- * Shared required Due Date & Time picker with quick deadline presets.
+ * Shared required Due Date & Time picker that locks out previous dates via `min`
+ * and rejects past timestamps, with quick future deadline presets.
  */
 export default function DueDateField({
   id,
   value,
   onChange,
   helperText = 'Closes automatically for students when this deadline arrives.',
-  emptyHint = 'Required: choose a closing date and time.',
-  warningText,
+  emptyHint = 'Required: choose a future closing date and time.',
+  pastErrorText = 'Previous dates and past times cannot be selected. Choose a future deadline.',
+  allowUnchangedPast = false,
   disabled = false,
 }: DueDateFieldProps) {
-  const isValid = Boolean(fromDateTimeLocalValue(value));
-  const statusText = !isValid ? emptyHint : (warningText || helperText);
-  const highlightAmber = !isValid || Boolean(warningText);
+  const [minLocal, setMinLocal] = useState<string>(() => getMinDueDateLocalValue());
+  const [referenceNowMs, setReferenceNowMs] = useState<number>(() => Date.now());
+
+  const isoValue = fromDateTimeLocalValue(value);
+  const isPresent = Boolean(isoValue);
+  const isPast = isPresent && !isDueDateInFuture(isoValue, referenceNowMs);
+  const showPastError = isPast && !allowUnchangedPast;
+
+  const refreshBounds = () => {
+    const now = new Date();
+    setMinLocal(getMinDueDateLocalValue(now));
+    setReferenceNowMs(now.getTime());
+  };
+
+  let statusText = helperText;
+  let statusColor = 'var(--neutral-400, rgba(255, 255, 255, 0.55))';
+  if (!isPresent) {
+    statusText = emptyHint;
+    statusColor = '#fbbf24';
+  } else if (showPastError) {
+    statusText = pastErrorText;
+    statusColor = '#fca5a5';
+  } else if (isPast && allowUnchangedPast) {
+    statusText = 'This quiz closed at its original deadline.';
+    statusColor = '#fbbf24';
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
@@ -51,12 +80,19 @@ export default function DueDateField({
       <input
         id={id}
         type="datetime-local"
+        min={minLocal}
         value={value}
-        onChange={(event) => onChange(event.target.value)}
+        onFocus={refreshBounds}
+        onClick={refreshBounds}
+        onChange={(event) => {
+          refreshBounds();
+          onChange(event.target.value);
+        }}
         required
         aria-required="true"
+        aria-invalid={showPastError}
         disabled={disabled}
-        className="form-input"
+        className={`form-input ${showPastError ? 'error' : ''}`}
       />
 
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
@@ -68,7 +104,10 @@ export default function DueDateField({
               key={preset.key}
               type="button"
               disabled={disabled}
-              onClick={() => onChange(computePresetDueDateLocal(preset.key))}
+              onClick={() => {
+                refreshBounds();
+                onChange(computePresetDueDateLocal(preset.key));
+              }}
               style={{
                 height: '24px',
                 padding: '0 0.55rem',
@@ -94,7 +133,7 @@ export default function DueDateField({
       <span
         style={{
           fontSize: '0.75rem',
-          color: highlightAmber ? '#fbbf24' : 'var(--neutral-400, rgba(255, 255, 255, 0.55))',
+          color: statusColor,
           lineHeight: 1.4,
         }}
       >

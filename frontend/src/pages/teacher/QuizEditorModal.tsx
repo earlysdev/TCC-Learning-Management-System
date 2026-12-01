@@ -16,7 +16,7 @@ import {
 import type { Question, QuestionType, Quiz, Subject } from '../../lib/types';
 import { buildSubjectOptionsForYear, extractSubjectName, formatCourseLabel } from '../../lib/constants';
 import { readPdfFile } from '../../lib/pdfUtils';
-import { fromDateTimeLocalValue, toDateTimeLocalValue } from '../../lib/referenceUtils';
+import { fromDateTimeLocalValue, isDueDateInFuture, toDateTimeLocalValue } from '../../lib/referenceUtils';
 import { lmsFetch } from '../../lmsApi';
 import Modal from '../../components/ui/Modal';
 import Button from '../../components/ui/Button';
@@ -738,9 +738,18 @@ export default function QuizEditorModal({
       setValidationError('Please select a Course Code & Subject and enter a Topic / Unit before saving.');
       return;
     }
-    const dueAtIso = fromDateTimeLocalValue(toDateTimeLocalValue(draft.due_at));
+    const currentDueLocal = toDateTimeLocalValue(draft.due_at);
+    const originalDueLocal = toDateTimeLocalValue(quiz.due_at);
+    const dueAtIso = fromDateTimeLocalValue(currentDueLocal);
+    const keepingPublishedDeadline = Boolean(quiz.is_published) && Boolean(originalDueLocal) && currentDueLocal === originalDueLocal;
+
     if (!dueAtIso) {
       setValidationError('Due Date & Time is required before saving.');
+      topAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    if (!keepingPublishedDeadline && !isDueDateInFuture(dueAtIso)) {
+      setValidationError('Due Date & Time must be in the future. Previous dates and past times cannot be selected.');
       topAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       return;
     }
@@ -1056,8 +1065,13 @@ export default function QuizEditorModal({
                 id="edit-quiz-due-at"
                 value={toDateTimeLocalValue(draft.due_at)}
                 onChange={(nextLocal) => setDraft({ ...draft, due_at: fromDateTimeLocalValue(nextLocal) })}
+                allowUnchangedPast={
+                  Boolean(quiz.is_published)
+                  && Boolean(quiz.due_at)
+                  && toDateTimeLocalValue(draft.due_at) === toDateTimeLocalValue(quiz.due_at)
+                }
                 helperText="Quiz closes automatically for students when this deadline arrives."
-                emptyHint="Required: set a closing date and time before saving."
+                emptyHint="Required: set a future closing date and time before saving."
               />
             </div>
           </section>

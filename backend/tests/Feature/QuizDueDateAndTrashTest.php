@@ -354,4 +354,77 @@ class QuizDueDateAndTrashTest extends TestCase
             'is_published' => false,
         ])->assertStatus(200)->assertJsonPath('quiz.is_published', false);
     }
+
+    public function test_previous_dates_and_past_times_are_rejected_on_create_generate_edit_and_publish(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 2, 10, 0, 0, 'Asia/Manila'));
+        $yesterdayIso = Carbon::create(2026, 12, 1, 23, 59, 0, 'Asia/Manila')->toIso8601String();
+        $earlierTodayIso = Carbon::create(2026, 12, 2, 9, 30, 0, 'Asia/Manila')->toIso8601String();
+        $futureIso = Carbon::create(2026, 12, 2, 18, 0, 0, 'Asia/Manila')->toIso8601String();
+
+        // 1. Create with yesterday's date or earlier time today fails 422
+        $this->actingAs($this->teacher)->postJson('/api/teacher/quizzes', [
+            'title' => 'Past Quiz',
+            'subject' => 'IT 101 • Computing',
+            'topic' => 'Hardware',
+            'due_at' => $yesterdayIso,
+            'count' => 2,
+        ])->assertStatus(422)->assertJsonValidationErrors(['due_at']);
+
+        $this->actingAs($this->teacher)->postJson('/api/teacher/quizzes', [
+            'title' => 'Earlier Today Quiz',
+            'subject' => 'IT 101 • Computing',
+            'topic' => 'Hardware',
+            'due_at' => $earlierTodayIso,
+            'count' => 2,
+        ])->assertStatus(422)->assertJsonValidationErrors(['due_at']);
+
+        // 2. Generate & save (preview_only: false) with past date fails 422
+        $this->actingAs($this->teacher)->postJson('/api/teacher/quizzes/generate', [
+            'preview_only' => false,
+            'subject' => 'IT 101 • Computing',
+            'topic' => 'Secure Data Storage',
+            'due_at' => $yesterdayIso,
+            'type_counts' => ['multiple_choice' => 2],
+        ])->assertStatus(422)->assertJsonValidationErrors(['due_at']);
+
+        // 3. Create valid quiz, then updating or publishing to a past date fails 422
+        $quizId = $this->actingAs($this->teacher)->postJson('/api/teacher/quizzes', [
+            'title' => 'Future Deadline Quiz',
+            'subject' => 'IT 101 • Computing',
+            'topic' => 'Hardware',
+            'due_at' => $futureIso,
+            'questions' => [['type' => 'true_false', 'prompt' => 'SSDs have no moving platters.', 'options' => ['True', 'False'], 'correct_index' => 0]],
+        ])->assertStatus(201)->json('quiz.id');
+
+        $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$quizId}", [
+            'due_at' => $yesterdayIso,
+        ])->assertStatus(422)->assertJsonValidationErrors(['due_at']);
+
+        $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$quizId}/publish", [
+            'is_published' => true,
+            'due_at' => $yesterdayIso,
+        ])->assertStatus(422)->assertJsonValidationErrors(['due_at']);
+
+        // Publishing cleanly with future due_at works; advancing clock past deadline blocks re-publishing without updating due_at
+        $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$quizId}/publish", [
+            'is_published' => true,
+            'due_at' => $futureIso,
+        ])->assertStatus(200);
+
+        $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$quizId}/publish", [
+            'is_published' => false,
+        ])->assertStatus(200);
+
+        Carbon::setTestNow(Carbon::create(2026, 12, 3, 8, 0, 0, 'Asia/Manila'));
+        $this->actingAs($this->teacher)->patchJson("/api/teacher/quizzes/{$quizId}/publish", [
+            'is_published' => true,
+        ])->assertStatus(422)->assertJsonValidationErrors(['due_at']);
+
+        // Duplicating an expired quiz clears its past deadline so the draft requires a new future deadline
+        $dupExpired = $this->actingAs($this->teacher)
+            ->postJson("/api/teacher/quizzes/{$quizId}/duplicate")
+            ->assertStatus(201);
+        $this->assertNull($dupExpired->json('quiz.due_at'));
+    }
 }

@@ -221,7 +221,7 @@ class QuizController extends Controller
         }
 
         $defaultInstructions = 'Answer all questions within the time limit. Exiting full-screen, switching tabs, or opening unauthorized tools is monitored.';
-        $dueAt = $this->parseRequiredDueAt($input['due_at'] ?? null);
+        $dueAt = $this->parseRequiredFutureDueAt($input['due_at'] ?? null);
 
         $quiz = DB::transaction(function () use ($request, $input, $cleanTopic, $questions, $generatedByAi, $pdf, $defaultInstructions, $dueAt): Quiz {
             $title = $this->resolveSequentialQuizTitle(
@@ -358,7 +358,7 @@ class QuizController extends Controller
         }
 
         $defaultInstructions = 'Answer all questions within the time limit. Exiting full-screen, switching tabs, or opening unauthorized tools is monitored.';
-        $dueAt = $this->parseRequiredDueAt($input['due_at'] ?? null);
+        $dueAt = $this->parseRequiredFutureDueAt($input['due_at'] ?? null);
 
         $quiz = DB::transaction(function () use ($request, $input, $cleanTopic, $generated, $pdf, $defaultInstructions, $dueAt): Quiz {
             $cleanTitle = $this->resolveSequentialQuizTitle(
@@ -452,7 +452,7 @@ class QuizController extends Controller
                 'shuffle_questions' => (bool) ($quiz->shuffle_questions ?? false),
             ];
 
-            if ($this->hasDueAndTrashColumns() && $quiz->due_at !== null) {
+            if ($this->hasDueAndTrashColumns() && $quiz->due_at !== null && $quiz->due_at->gt(Carbon::now())) {
                 $attributes['due_at'] = $quiz->due_at;
             }
 
@@ -665,7 +665,12 @@ class QuizController extends Controller
             unset($input['reference_pdf_name'], $input['reference_pdf_text'], $input['quiz_type']);
         }
 
-        $this->applyNormalizedDueAt($input);
+        $this->applyNormalizedDueAt(
+            $input,
+            $quiz,
+            requireFuture: true,
+            allowUnchangedExisting: (bool) $quiz->is_published
+        );
 
         DB::transaction(function () use ($request, $quiz, &$input): void {
             if (array_key_exists('title', $input)) {
@@ -728,7 +733,21 @@ class QuizController extends Controller
             unset($input['quiz_type']);
         }
 
-        $this->applyNormalizedDueAt($input);
+        $this->applyNormalizedDueAt(
+            $input,
+            $quiz,
+            requireFuture: $publishingNow,
+            allowUnchangedExisting: false
+        );
+
+        if ($publishingNow && $this->hasDueAndTrashColumns()) {
+            $effectiveDueAt = $input['due_at'] ?? $quiz->due_at;
+            if ($effectiveDueAt === null || $effectiveDueAt->lte(Carbon::now())) {
+                throw ValidationException::withMessages([
+                    'due_at' => ['Due Date & Time must be in the future. Previous dates and past times cannot be selected.'],
+                ]);
+            }
+        }
         
         $wasPublished = (bool) $quiz->is_published;
         $quiz->update($input);
@@ -2325,19 +2344,47 @@ class QuizController extends Controller
         return $parsed;
     }
 
+    private function parseRequiredFutureDueAt(mixed $value): Carbon
+    {
+        $parsed = $this->parseRequiredDueAt($value);
+        if ($parsed->lte(Carbon::now())) {
+            throw ValidationException::withMessages([
+                'due_at' => ['Due Date & Time must be in the future. Previous dates and past times cannot be selected.'],
+            ]);
+        }
+
+        return $parsed;
+    }
+
     /**
      * Normalize a validated due_at input in-place when schema columns are present,
-     * dropping blank/null entries (e.g. when unpublishing).
+     * rejecting past deadlines unless explicitly keeping an already-published quiz's unchanged deadline.
      *
      * @param array<string, mixed> $input
      */
-    private function applyNormalizedDueAt(array &$input): void
-    {
+    private function applyNormalizedDueAt(
+        array &$input,
+        ?Quiz $quiz = null,
+        bool $requireFuture = true,
+        bool $allowUnchangedExisting = false
+    ): void {
         if (! array_key_exists('due_at', $input)) {
             return;
         }
         if ($this->hasDueAndTrashColumns() && $input['due_at'] !== null && trim((string) $input['due_at']) !== '') {
-            $input['due_at'] = $this->parseRequiredDueAt($input['due_at']);
+            $parsed = $this->parseRequiredDueAt($input['due_at']);
+            $matchesExisting = $allowUnchangedExisting
+                && $quiz !== null
+                && $quiz->due_at !== null
+                && $parsed->isSameMinute($quiz->due_at);
+
+            if ($requireFuture && ! $matchesExisting && $parsed->lte(Carbon::now())) {
+                throw ValidationException::withMessages([
+                    'due_at' => ['Due Date & Time must be in the future. Previous dates and past times cannot be selected.'],
+                ]);
+            }
+
+            $input['due_at'] = $matchesExisting ? $quiz->due_at : $parsed;
             return;
         }
         unset($input['due_at']);
